@@ -25,6 +25,11 @@
   'use strict'
 
   const SUPABASE_STORAGE_KEY = 'sb-' + (location.hostname || 'localhost') + '-auth-token'
+  // Our own copy of the Supabase session (access + refresh token). The SDK
+  // sometimes does not keep the session from the OAuth redirect, so the next
+  // page load found no session and the user looked logged out. This copy is
+  // what the page loads the session back from.
+  const SESSION_STORAGE_KEY  = 'olongnotes_supabase_session'
   const USER_STORAGE_KEY     = 'olongnotes_user'
   const TOKEN_KEY            = 'olongnotes_token'
 
@@ -47,6 +52,33 @@
       const raw = localStorage.getItem(USER_STORAGE_KEY)
       return raw ? JSON.parse(raw) : null
     } catch (_) { return null }
+  }
+
+  function saveSession(session) {
+    if (!session || !session.access_token) return
+    const old = readStoredSession() || {}
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({
+        access_token:  session.access_token,
+        refresh_token: session.refresh_token || old.refresh_token || '',
+      }))
+    } catch (_) {}
+  }
+  function readStoredSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY)
+      return raw ? JSON.parse(raw) : null
+    } catch (_) { return null }
+  }
+  function clearStoredSession() {
+    try { localStorage.removeItem(SESSION_STORAGE_KEY) } catch (_) {}
+  }
+
+  // True when the token can still be sent to the server (60 s of slack).
+  function isTokenFresh(token) {
+    const claims = decodeJwt(token)
+    if (!claims || !claims.exp) return false
+    return claims.exp * 1000 - Date.now() > 60 * 1000
   }
 
   // Reads the payload of a JWT without verifying it. Used only to get the
@@ -103,6 +135,39 @@
     } catch (_) { return null }
   }
 
+  // Builds a session object from the token we saved on the last visit.
+  // When the access token has expired, the refresh token gets a new one.
+  async function _restoreSession() {
+    const saved = readStoredSession()
+    if (!saved || !saved.access_token) return null
+
+    if (isTokenFresh(saved.access_token)) {
+      const claims = decodeJwt(saved.access_token) || {}
+      return {
+        access_token:  saved.access_token,
+        refresh_token: saved.refresh_token || '',
+        user: {
+          id: claims.sub || null,
+          email: claims.email || null,
+          user_metadata: claims.user_metadata || {},
+        },
+      }
+    }
+
+    if (!saved.refresh_token) return null
+    try {
+      const { data, error } = await _supabase.auth.setSession({
+        access_token: saved.access_token,
+        refresh_token: saved.refresh_token,
+      })
+      if (!error && data && data.session) return data.session
+      console.warn('[GG] refresh failed:', error && error.message)
+    } catch (err) {
+      console.warn('[GG] refresh error:', err && err.message)
+    }
+    return null
+  }
+
   // Google sign-in gives us the Supabase Auth user only: the real bigint
   // id (used by notes.user_id for uploads) and the real role live in the
   // public.users row. Ask the server for that row and cache it.
@@ -125,6 +190,7 @@
       return false
     }
     setToken(session.access_token)
+    saveSession(session)
 
     // Values from the Supabase Auth user. Used when the public.users lookup
     // gives no value for a field (or no row at all); never read before it
@@ -206,9 +272,15 @@
         }
 
         const cameFromOAuth = !!hashSession
-        const session = hashSession || await _readSession()
+        const hadTokenAtStart = !!(window.OlongNotes && window.OlongNotes.getToken && window.OlongNotes.getToken())
+        let session = hashSession || await _readSession()
+        let restored = false
+        if (!session) {
+          session = await _restoreSession()
+          restored = !!session
+        }
         const signedIn = await _persistSession(session)
-        console.log('[GG] Init complete. from hash:', cameFromOAuth, '| session:', !!session, '| signed in:', signedIn)
+        console.log('[GG] Init complete. from hash:', cameFromOAuth, '| restored:', restored, '| session:', !!session, '| signed in:', signedIn)
 
         // On the way back from Google, the page painted its signed-out
         // header before this async init finished, and script.js reads
@@ -224,6 +296,11 @@
           // Reload only after the hash is gone. A reload that keeps the hash
           // would run this block again and never stop.
           if (cleared) window.location.reload()
+        } else if (restored && signedIn && !hadTokenAtStart) {
+          // The token was in our saved session but not in the page yet, so
+          // the navbar painted the guest state. Reload once; the next load
+          // finds the token right away and does not reload again.
+          window.location.reload()
         }
         return true
       } catch (err) {
@@ -270,6 +347,7 @@
     //    is what stops initGoogleAuth() from restoring the login on the
     //    next page load.
     clearToken()
+    clearStoredSession()
     try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
     const ON = window.OlongNotes || {}
     if (typeof ON.clearSupabaseSession === 'function') {
