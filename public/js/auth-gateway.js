@@ -88,10 +88,15 @@
     if (!session || !session.access_token) {
       clearToken()
       try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
-      return
+      return false
     }
     setToken(session.access_token)
 
+    // Values from the Supabase Auth user. Used when the public.users lookup
+    // gives no value for a field (or no row at all); never read before it
+    // is declared — an undefined reference here threw and left the page
+    // signed out even though the token was already stored.
+    const fallback = normalizeUser(session.user)
     const profile = await fetchProfile()
 
     if (!profile) {
@@ -103,19 +108,20 @@
       const stored = readStoredUser()
       const authId = session.user && session.user.id
       if (stored && (!stored.auth_id || !authId || stored.auth_id === authId)) {
-        return
+        return true
       }
-      writeUser(normalizeUser(session.user))
-      return
+      writeUser(fallback)
+      return true
     }
 
     writeUser({
-      id:        profile.id,
+      id:        profile.id || null,
       auth_id:   profile.auth_id || fallback.auth_id,
       username:  profile.username || fallback.username,
       role:      profile.role || fallback.role,
       school_id: profile.school_id || null,
     })
+    return true
   }
 
   // ---- Init ----
@@ -156,9 +162,22 @@
         // code in the URL by itself and reports any failure on the session.
         // Do not call exchangeCodeForSession(location.href): that form is
         // deprecated and wrapping it in an empty catch hid real errors.
+        const cameFromOAuth = /(^|[#&])access_token=/.test(window.location.hash)
         const session = await _readSession()
-        await _persistSession(session)
+        const signedIn = await _persistSession(session)
         console.log('[GG] Init complete. session:', !!session)
+
+        // On the way back from Google, the page painted its signed-out
+        // header before this async init finished, and script.js reads
+        // localStorage only once. Reload once so the navbar and the
+        // buttons match the new session. Drop the token hash first — the
+        // session is in localStorage now, so reload will not re-prompt.
+        if (cameFromOAuth && signedIn) {
+          try {
+            history.replaceState(null, '', window.location.pathname + window.location.search)
+          } catch (_) { /* older browsers: reload keeps the hash */ }
+          window.location.reload()
+        }
         return true
       } catch (err) {
         console.error('[GG] INIT FAILED:', err && err.message, err)
