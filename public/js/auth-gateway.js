@@ -42,6 +42,12 @@
   function writeUser(user) {
     try { localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user)) } catch (_) {}
   }
+  function readStoredUser() {
+    try {
+      const raw = localStorage.getItem(USER_STORAGE_KEY)
+      return raw ? JSON.parse(raw) : null
+    } catch (_) { return null }
+  }
 
   function normalizeUser(supaUser) {
     if (!supaUser) return null
@@ -86,13 +92,20 @@
     }
     setToken(session.access_token)
 
-    // Fallback values in case the server lookup fails; the token is still
-    // stored, so the next page load can try again.
-    const fallback = normalizeUser(session.user)
-    const profile  = await fetchProfile()
+    const profile = await fetchProfile()
 
     if (!profile) {
-      writeUser(fallback)
+      // The server lookup failed (network error, 5xx, slow reply). Do not
+      // overwrite a good cached user with id:null and role 'viewer' — that
+      // would hide the upload button and lose the real user id. Keep the
+      // stored user when it belongs to this same Supabase auth user. The
+      // token is stored, so the next page load tries the lookup again.
+      const stored = readStoredUser()
+      const authId = session.user && session.user.id
+      if (stored && (!stored.auth_id || !authId || stored.auth_id === authId)) {
+        return
+      }
+      writeUser(normalizeUser(session.user))
       return
     }
 
@@ -139,13 +152,10 @@
         })
         console.log('[GG] client created:', !!_supabase, '| auth:', !!_supabase.auth)
 
-        // Exchange auth code left in URL after OAuth redirect.
-        try {
-          if (typeof _supabase.auth.exchangeCodeForSession === 'function') {
-            await _supabase.auth.exchangeCodeForSession(window.location.href)
-          }
-        } catch (_) {}
-
+        // The client above uses detectSessionInUrl, so it reads the auth
+        // code in the URL by itself and reports any failure on the session.
+        // Do not call exchangeCodeForSession(location.href): that form is
+        // deprecated and wrapping it in an empty catch hid real errors.
         const session = await _readSession()
         await _persistSession(session)
         console.log('[GG] Init complete. session:', !!session)
@@ -186,7 +196,9 @@
 
     // 2. End the session in this Supabase client (when the SDK is loaded
     //    on this page). Signing out here also stops the token refresh.
-    if (_supabase) { try { await _supabase.auth.signOut({ scope: 'global' }) } catch (_) {} }
+    // 'local' ends only this browser's session. 'global' would sign the
+    // user out on every device, which is not what the Log Out button means.
+    if (_supabase) { try { await _supabase.auth.signOut({ scope: 'local' }) } catch (_) {} }
 
     // 3. Clear local state, including the stored Supabase session. Step 3
     //    is what stops initGoogleAuth() from restoring the login on the

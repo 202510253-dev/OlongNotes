@@ -752,6 +752,18 @@ router.get('/:id/stats', async (req, res) => {
   }
 
   try {
+    // Private profile: other users get zeroed counters in the same shape.
+    // Owner and admins still see the real numbers.
+    const [{ settings }, viewer] = await Promise.all([
+      fetchUserSettings(userId),
+      getViewer(req),
+    ])
+    if (isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({
+        stats: { uploads: 0, downloads: 0, likes_given: 0, likes_received: 0, bookmarks: 0, answers: 0, questions: 0 },
+      })
+    }
+
     const [
       uploads,
       downloads,
@@ -831,9 +843,22 @@ router.get('/:id/activities', async (req, res) => {
   )
   const pageOffset = parseInt(req.query.offset) || 0
 
+  // Private profile: other users get an empty feed in the same shape.
+  // Owner and admins still see it. This runs before the "Show activity
+  // feed" toggle below.
+  const [{ settings, error: settingsError }, viewer] = await Promise.all([
+    fetchUserSettings(userId),
+    getViewer(req),
+  ])
+  if (isHiddenFrom(viewer, userId, settings)) {
+    return res.status(200).json({
+      activities: [],
+      pagination: { total: 0, limit: pageLimit, offset: pageOffset, has_more: false },
+    })
+  }
+
   // Honor the "Show activity feed" privacy toggle. Missing columns
   // (pre-migration) default to showing activity.
-  const { settings, error: settingsError } = await fetchUserSettings(userId)
   if (!settingsError && !settings.show_activity) {
     return res.status(200).json({
       activities: [],

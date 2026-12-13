@@ -333,6 +333,11 @@ function currentDisplayUser() {
   };
 }
 
+// The auth modal instance, set once createModal() has built it below.
+// applyRole() lives at module scope, so it reaches the modal through this
+// reference and calls the modal's own close() instead of poking at classes.
+let authModalApi = null;
+
 // EDIT 5: role gate for upload actions.
 function roleAllowedForUpload() {
   const u = readStoredUser();
@@ -389,11 +394,10 @@ function applyRole(role) {
   if (heroUploadBtn) heroUploadBtn.hidden = !isUser;
   if (topContributorsSection) topContributorsSection.hidden = !isUser;
 
-  // Auth modal shouldn't stay open for a signed-in user.
-  if (isUser) {
-    document.getElementById('authModal')?.classList.remove('is-open');
-    document.body.classList.remove('modal-open');
-  }
+  // Auth modal shouldn't stay open for a signed-in user. Use the modal's
+  // close() so aria-hidden, the body class and the touch-scroll listener
+  // all reset together. Before the modal exists this is a no-op.
+  if (isUser && authModalApi) authModalApi.close();
 
   // Notify any auth-aware helpers (auth-drawer.js: hides the Recent
   // Activities link for anonymous viewers). Fire it on every role
@@ -674,6 +678,7 @@ document.addEventListener('DOMContentLoaded', () => {
     backdrop: document.getElementById('authBackdrop'),
     closeBtn: document.getElementById('authClose'),
   });
+  authModalApi = authModal;
 
   const openAuth = (mode) => {
     if (!authCard) return;
@@ -743,7 +748,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // EDIT 3: real login + signup against /api/auth/*.
     const ON = window.OlongNotes || {};
-    const esc = ON.escapeHtml || ((s) => String(s ?? ''));
     const api = ON.api;
     const setToken = ON.setToken;
 
@@ -789,7 +793,9 @@ document.addEventListener('DOMContentLoaded', () => {
           authModal.close();
           loginForm.reset();
         } catch (err) {
-          showAuthError(esc((err && err.message) || 'Login failed.'));
+          // Plain text: showAuthError writes with textContent, so escaping
+          // here would show &#39; instead of an apostrophe.
+          showAuthError((err && err.message) || 'Login failed.');
         }
       });
     }
@@ -831,7 +837,7 @@ document.addEventListener('DOMContentLoaded', () => {
           authModal.close();
           createForm.reset();
         } catch (err) {
-          showAuthError(esc((err && err.message) || 'Sign-up failed.'));
+          showAuthError((err && err.message) || 'Sign-up failed.');
         }
       });
     }

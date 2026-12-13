@@ -16,6 +16,13 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
+      // The Supabase JS SDK is served from this site (public/js/supabase.min.js),
+      // so scriptSrc can stay 'self'. cdn.jsdelivr.net is listed only so an old
+      // cached page that still points at the CDN keeps working.
+      scriptSrc: ["'self'", "https://cdn.jsdelivr.net"],
+      // Google sign-in talks to Supabase Auth from the browser: the OAuth
+      // start, the code exchange after the redirect, and token refresh.
+      connectSrc: ["'self'", "https://*.supabase.co"],
       imgSrc: [
         "'self'",
         "data:",

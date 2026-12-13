@@ -44,14 +44,8 @@
         <form class="auth-form" novalidate>
           <h2>Log In</h2>
           <div class="auth-form__socials">
-            <button type="button" class="auth-social" aria-label="Continue with Facebook">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 8.5h2.5V5.3S15 5 13.4 5C10.9 5 9.2 6.5 9.2 9.2v2.3H6.5V15h2.7v6h3.1v-6h2.6l.4-3.5h-3v-1.9c0-.9.3-1.1 1.2-1.1Z"/></svg>
-            </button>
             <button type="button" class="auth-social" data-provider="google" aria-label="Continue with Google">
               <svg width="16" height="16" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.7 3.9-5.5 3.9-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.9 3.3 14.7 2.3 12 2.3 6.9 2.3 2.7 6.5 2.7 11.6S6.9 21 12 21c5.6 0 8.6-3.9 8.6-8.4 0-.6-.1-1.1-.1-1.5H12Z"/><path fill="none" d="M0 0h24v24H0z"/></svg>
-            </button>
-            <button type="button" class="auth-social" aria-label="Continue with Discord">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7.5 16.5c3 1.4 6 1.4 9 0M8.3 8.3c-2.4.6-3.6 2-4 4.3-.4 2.7 0 4.6 1.7 6 1 .8 2.1 1.2 2.1 1.2l.8-1.3M15.7 8.3c2.4.6 3.6 2 4 4.3.4 2.7 0 4.6-1.7 6-1 .8-2.1 1.2-2.1 1.2l-.8-1.3"/><circle cx="9.3" cy="13.2" r="1.1"/><circle cx="14.7" cy="13.2" r="1.1"/></svg>
             </button>
           </div>
           <span class="auth-form__divider">or log in with your email</span>
@@ -63,7 +57,6 @@
             <span class="sr-only">Password</span>
             <input type="password" placeholder="Password" autocomplete="current-password" required />
           </label>
-          <a href="#" class="auth-form__forgot">Forgot your password?</a>
           <button type="submit" class="btn btn--primary btn--block">Log In</button>
         </form>
       </div>
@@ -73,14 +66,8 @@
         <form class="auth-form" novalidate>
           <h2>Create Account</h2>
           <div class="auth-form__socials">
-            <button type="button" class="auth-social" aria-label="Sign up with Facebook">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 8.5h2.5V5.3S15 5 13.4 5C10.9 5 9.2 6.5 9.2 9.2v2.3H6.5V15h2.7v6h3.1v-6h2.6l.4-3.5h-3v-1.9c0-.9.3-1.1 1.2-1.1Z"/></svg>
-            </button>
             <button type="button" class="auth-social" data-provider="google" aria-label="Sign up with Google">
               <svg width="16" height="16" viewBox="0 0 24 24"><path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.7 3.9-5.5 3.9-3.3 0-6-2.7-6-6.1s2.7-6.1 6-6.1c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.9 3.3 14.7 2.3 12 2.3 6.9 2.3 2.7 6.5 2.7 11.6S6.9 21 12 21c5.6 0 8.6-3.9 8.6-8.4 0-.6-.1-1.1-.1-1.5H12Z"/><path fill="none" d="M0 0h24v24H0z"/></svg>
-            </button>
-            <button type="button" class="auth-social" aria-label="Sign up with Discord">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7.5 16.5c3 1.4 6 1.4 9 0M8.3 8.3c-2.4.6-3.6 2-4 4.3-.4 2.7 0 4.6 1.7 6 1 .8 2.1 1.2 2.1 1.2l.8-1.3M15.7 8.3c2.4.6 3.6 2 4 4.3.4 2.7 0 4.6-1.7 6-1 .8-2.1 1.2-2.1 1.2l-.8-1.3"/><circle cx="9.3" cy="13.2" r="1.1"/><circle cx="14.7" cy="13.2" r="1.1"/></svg>
             </button>
           </div>
           <span class="auth-form__divider">or use your school email</span>
@@ -722,7 +709,7 @@
   </footer>
 
 <script src="js/api.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+  <script src="js/supabase.min.js"></script>
   <script src="js/auth-gateway.js"></script>
   <script src="js/auth-drawer.js"></script>
   <script src="js/file-type-icons.js"></script>

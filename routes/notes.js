@@ -323,6 +323,63 @@ router.post('/', auth, (req, res, next) => {
   }
 })
 
+// ---------- Private-profile filter ----------
+// A user with users.is_private = true hides their notes from people who
+// are not the owner or an admin. Same rule routes/users.js applies to the
+// profile lists. The flag is not part of the public users projection, so
+// the ids are read with the service-role client.
+async function privateUserIds() {
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('users')
+      .select('id')
+      .eq('is_private', true)
+    if (error) {
+      // Pre-migration database (no is_private column) → nobody is private.
+      if (error.code !== '42703' && !/is_private/i.test(error.message || '')) {
+        console.error('[notes] private user lookup failed:', error)
+      }
+      return []
+    }
+    return (data || []).map((row) => row.id).filter((id) => id != null)
+  } catch (err) {
+    console.error('[notes] private user lookup exception:', err)
+    return []
+  }
+}
+
+// Returns the caller's users row ({ id, role }) for a valid Bearer token,
+// or null. Optional: the feed stays public.
+async function optionalViewer(req) {
+  const header = req.headers.authorization || ''
+  if (!header.startsWith('Bearer ')) return null
+  try {
+    const token = header.slice(7).trim()
+    if (!token) return null
+    const { data: { user: authUser }, error } = await supabase.auth.getUser(token)
+    if (error || !authUser) return null
+    const { data: row, error: rowError } = await supabaseAdmin
+      .from('users')
+      .select('id, role')
+      .eq('auth_id', authUser.id)
+      .maybeSingle()
+    if (rowError || !row) return null
+    return row
+  } catch (_) {
+    return null
+  }
+}
+
+// Author ids whose notes the viewer must not see. Admins get an empty list;
+// a private owner keeps their own notes.
+async function hiddenAuthorIds(req) {
+  const ids = await privateUserIds()
+  if (!ids.length) return []
+  const viewer = await optionalViewer(req)
+  if (viewer && viewer.role === 'admin') return []
+  return viewer ? ids.filter((id) => id !== viewer.id) : ids
+}
+
 // GET /api/notes - public, no auth required
 //
 // Query params (all optional, combine freely):
@@ -376,6 +433,13 @@ router.get('/', async (req, res) => {
     if (subject_id) query = query.eq('subject_id', parseInt(subject_id))
 
     if (file_type) query = query.eq('file_type', file_type)
+
+    // Private profiles: keep their notes out of the public feed. The
+    // owner and admins still get them (see hiddenAuthorIds).
+    const hiddenIds = await hiddenAuthorIds(req)
+    if (hiddenIds.length > 0) {
+      query = query.not('user_id', 'in', `(${hiddenIds.join(',')})`)
+    }
 
     const { data: notes, error, count } = await query
 
