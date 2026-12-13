@@ -27,6 +27,9 @@
 
   const TOKEN_KEY = 'olongnotes_token';
   const BASE = '/api';
+  // Key prefix the Supabase SDK uses for its stored session on this page.
+  // auth-gateway.js creates the client with this exact storage key.
+  const SUPABASE_KEY_PREFIX = 'sb-' + (location.hostname || 'localhost') + '-auth-token';
 
   // ---------- Token helpers ----------
   function getToken() {
@@ -44,6 +47,21 @@
   function clearToken() {
     try { localStorage.removeItem(TOKEN_KEY); }
     catch (_) { /* non-fatal */ }
+  }
+
+  // Removes the Supabase SDK session (access + refresh token, code
+  // verifier) saved in localStorage. Without this, the next page load
+  // that runs auth-gateway.js restores the login from that session and
+  // writes the token back into olongnotes_token.
+  function clearSupabaseSession() {
+    try {
+      const doomed = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.indexOf(SUPABASE_KEY_PREFIX) === 0) doomed.push(key);
+      }
+      doomed.forEach((key) => localStorage.removeItem(key));
+    } catch (_) { /* non-fatal */ }
   }
 
   // ---------- Error class ----------
@@ -141,5 +159,6 @@ window.OlongNotes.api = { get, post, patch, delete: del, upload };
   window.OlongNotes.getToken = getToken;
   window.OlongNotes.setToken = setToken;
   window.OlongNotes.clearToken = clearToken;
+  window.OlongNotes.clearSupabaseSession = clearSupabaseSession;
   window.OlongNotes.escapeHtml = escapeHtml;
 })();

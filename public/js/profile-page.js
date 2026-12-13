@@ -265,8 +265,11 @@ const els = {};
     }
 
     try {
+      // Send the token when there is one: the server uses it to let the
+      // owner see their own private profile. Anonymous visitors and other
+      // users get the hidden view.
       const [profileRes, statsRes] = await Promise.all([
-        api.get(`/users/${encodeURIComponent(userId)}`),
+        api.get(`/users/${encodeURIComponent(userId)}`, { auth: true }),
         api.get(`/users/${encodeURIComponent(userId)}/stats`),
       ]);
 
@@ -719,7 +722,7 @@ const res = await api.patch(
     setEmpty(els.notesList, 'Loading notes…');
 
     try {
-      const data = await api.get(`/users/${encodeURIComponent(currentTargetId)}/notes?limit=50`);
+      const data = await api.get(`/users/${encodeURIComponent(currentTargetId)}/notes?limit=50`, { auth: true });
       const notes = (data && data.notes) || [];
 
       if (notes.length === 0) {
@@ -937,8 +940,8 @@ const res = await api.patch(
 
     try {
       const [questionsRes, answersRes] = await Promise.all([
-        api.get(`/users/${encodeURIComponent(currentTargetId)}/questions?limit=50`),
-        api.get(`/users/${encodeURIComponent(currentTargetId)}/answers?limit=50`),
+        api.get(`/users/${encodeURIComponent(currentTargetId)}/questions?limit=50`, { auth: true }),
+        api.get(`/users/${encodeURIComponent(currentTargetId)}/answers?limit=50`, { auth: true }),
       ]);
       const questions = (questionsRes && questionsRes.questions) || [];
       const answers = (answersRes && answersRes.answers) || [];
@@ -1509,7 +1512,7 @@ const res = await api.patch(
     if (!els.collectionPickerList) return;
     els.collectionPickerList.innerHTML = '<li class="profile-card__empty">Loading your notes…</li>';
     try {
-      const data = await api.get('/users/' + encodeURIComponent(currentUserId) + '/notes?limit=100');
+      const data = await api.get('/users/' + encodeURIComponent(currentUserId) + '/notes?limit=100', { auth: true });
       userNotesForPicker = (data && data.notes) || [];
       renderPickerNotes();
     } catch (err) {
@@ -1941,6 +1944,9 @@ const res = await api.patch(
       await api.post('/auth/signout-all', null, { auth: true });
       if (ON.clearToken) ON.clearToken();
       try { localStorage.removeItem('olongnotes_user'); } catch (_) {}
+      // Drop the Supabase SDK session too, or the next page load restores
+      // the login from it.
+      if (ON.clearSupabaseSession) ON.clearSupabaseSession();
       window.location.href = 'index.html';
     } catch (err) {
       console.error('[profile] signout-all failed:', err);
@@ -2055,15 +2061,25 @@ const res = await api.patch(
 
   // ---------- Logout from settings ----------
 
-  // Mirrors script.js:1093 — POST /api/auth/logout, clear local
-  // token, navigate home. Lives here so the Settings tab has its own
-  // logout path that doesn't depend on the navbar profile chip.
+  // POST /api/auth/logout (revokes this session on the server), then
+  // clear every local key, including the Supabase SDK session. Without
+  // that last step, the index page restores the login on the next load.
   async function logoutFromSettings() {
     if (!confirm('Log out of OlongNotes?')) return;
-    try { await api.post('/auth/logout', {}, { auth: true }); }
-    catch (_) { /* best-effort */ }
-    if (ON.clearToken) ON.clearToken();
-    try { localStorage.removeItem('olongnotes_user'); } catch (_) {}
+
+    // Use the gateway when this page loaded it: it revokes the server
+    // session, ends the SDK session, and clears storage in one place.
+    const gw = window.OlongNotes && window.OlongNotes.googleAuth;
+    if (gw && typeof gw.signOutGoogle === 'function') {
+      await gw.signOutGoogle();
+    } else {
+      try { await api.post('/auth/logout', null, { auth: true }); }
+      catch (_) { /* best-effort */ }
+      if (ON.clearToken) ON.clearToken();
+      try { localStorage.removeItem('olongnotes_user'); } catch (_) {}
+      if (ON.clearSupabaseSession) ON.clearSupabaseSession();
+    }
+
     window.location.href = 'index.html';
   }
 

@@ -63,14 +63,46 @@
     } catch (_) { return null }
   }
 
-  function _persistSession(session) {
+  // Google sign-in gives us the Supabase Auth user only: the real bigint
+  // id (used by notes.user_id for uploads) and the real role live in the
+  // public.users row. Ask the server for that row and cache it.
+  async function fetchProfile() {
+    const ON = window.OlongNotes || {}
+    if (!ON.api || !ON.getToken || !ON.getToken()) return null
+    try {
+      const data = await ON.api.get('/auth/me', { auth: true })
+      return (data && data.user) || null
+    } catch (err) {
+      console.warn('[GG] profile fetch failed:', err && err.message)
+      return null
+    }
+  }
+
+  async function _persistSession(session) {
     if (!session || !session.access_token) {
       clearToken()
       try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
       return
     }
     setToken(session.access_token)
-    writeUser(normalizeUser(session.user))
+
+    // Fallback values in case the server lookup fails; the token is still
+    // stored, so the next page load can try again.
+    const fallback = normalizeUser(session.user)
+    const profile  = await fetchProfile()
+
+    if (!profile) {
+      writeUser(fallback)
+      return
+    }
+
+    writeUser({
+      id:        profile.id,
+      auth_id:   profile.auth_id || fallback.auth_id,
+      username:  profile.username || fallback.username,
+      role:      profile.role || fallback.role,
+      school_id: profile.school_id || null,
+    })
   }
 
   // ---- Init ----
@@ -115,7 +147,7 @@
         } catch (_) {}
 
         const session = await _readSession()
-        _persistSession(session)
+        await _persistSession(session)
         console.log('[GG] Init complete. session:', !!session)
         return true
       } catch (err) {
@@ -143,10 +175,30 @@
   }
 
   async function signOutGoogle() {
-    if (_supabase) { try { await _supabase.auth.signOut() } catch (_) {} }
+    // 1. Revoke this session on the server. The API uses the token from
+    //    localStorage, so this must run before any local key is cleared.
+    try {
+      const ON = window.OlongNotes || {}
+      if (ON.api && ON.getToken && ON.getToken()) {
+        await ON.api.post('/auth/logout', null, { auth: true })
+      }
+    } catch (_) { /* best-effort: clear local state anyway */ }
+
+    // 2. End the session in this Supabase client (when the SDK is loaded
+    //    on this page). Signing out here also stops the token refresh.
+    if (_supabase) { try { await _supabase.auth.signOut({ scope: 'global' }) } catch (_) {} }
+
+    // 3. Clear local state, including the stored Supabase session. Step 3
+    //    is what stops initGoogleAuth() from restoring the login on the
+    //    next page load.
     clearToken()
     try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
-    try { localStorage.removeItem(SUPABASE_STORAGE_KEY) } catch (_) {}
+    const ON = window.OlongNotes || {}
+    if (typeof ON.clearSupabaseSession === 'function') {
+      ON.clearSupabaseSession()
+    } else {
+      try { localStorage.removeItem(SUPABASE_STORAGE_KEY) } catch (_) {}
+    }
   }
 
   // ---- Expose + auto-init ----

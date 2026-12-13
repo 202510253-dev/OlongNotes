@@ -567,6 +567,10 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ---------------- Populate filter dropdowns on page load ---------------- */
   async function populateFilters() {
     const ON = window.OlongNotes || {};
+    // School and subject names are user/DB data. They go into innerHTML
+    // below, so escape them: the JWT sits in localStorage and a stored
+    // script would be able to read it.
+    const esc = ON.escapeHtml || ((s) => String(s ?? ''));
 
     // Schools
     const schoolSelect = document.getElementById('schoolFilter');
@@ -575,7 +579,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const schools = await ON.api.get('/schools');
         if (schools && Array.isArray(schools)) {
           const options = '<option value="">All Schools</option>' +
-            schools.map(s => `<option value="${s.id}">${s.school_name}</option>`).join('');
+            schools.map(s => `<option value="${esc(s.id)}">${esc(s.school_name)}</option>`).join('');
           schoolSelect.innerHTML = options;
         }
       } catch (e) {
@@ -591,7 +595,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const data = subjects?.subjects || subjects || [];
         if (Array.isArray(data) && data.length > 0) {
           const options = '<option value="">All Subjects</option>' +
-            data.map(s => `<option value="${s.id}">${s.subject_name}</option>`).join('');
+            data.map(s => `<option value="${esc(s.id)}">${esc(s.subject_name)}</option>`).join('');
           subjectSelect.innerHTML = options;
         }
       } catch (e) {

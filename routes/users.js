@@ -92,6 +92,42 @@ async function fetchUserSettings(userId) {
   }
 }
 
+// Returns the caller's users row ({ id, role }) when the request carries
+// a valid Bearer token, or null for anonymous callers / bad tokens.
+// The public profile routes are open, so this is an OPTIONAL check: it
+// lets the owner and admins see a private profile.
+async function getViewer(req) {
+  const header = req.headers.authorization || ''
+  if (!header.startsWith('Bearer ')) return null
+
+  try {
+    const token = header.slice(7).trim()
+    if (!token) return null
+
+    const { data: { user: authUser }, error } = await supabase.auth.getUser(token)
+    if (error || !authUser) return null
+
+    const { data: row, error: rowError } = await supabaseAdmin
+      .from('users')
+      .select('id, role')
+      .eq('auth_id', authUser.id)
+      .maybeSingle()
+    if (rowError || !row) return null
+
+    return row
+  } catch (_) {
+    return null
+  }
+}
+
+// A private profile is hidden from everyone except its owner and admins.
+// Missing settings (pre-migration) fall back to is_private: false, so
+// this never hides content by accident.
+function isHiddenFrom(viewer, userId, settings) {
+  if (!settings || !settings.is_private) return false
+  return !(viewer && (viewer.id === userId || viewer.role === 'admin'))
+}
+
 const PAGE_LIMIT_DEFAULT = 50
 const PAGE_LIMIT_MAX = 100
 
@@ -496,6 +532,24 @@ router.get('/:id', async (req, res) => {
     //   - show_school_grade: school / strand / grade are blanked when off.
     const { settings, error: settingsError } = await fetchUserSettings(userId)
     if (!settingsError) {
+      // Private profile: other users get only the public basics (name,
+      // avatar, joined date) and the is_private flag, so the page can
+      // show a private state. Bio, location, school, grade, email and
+      // the settings object stay hidden. Owner and admins see it all.
+      const viewer = settings.is_private ? await getViewer(req) : null
+      if (isHiddenFrom(viewer, userId, settings)) {
+        return res.status(200).json({
+          user: {
+            id: profile.id,
+            username: profile.username,
+            role: profile.role,
+            avatar_url: profile.avatar_url,
+            joined_label: profile.joined_label,
+            is_private: true,
+          },
+        })
+      }
+
       if (settings.show_email) profile.email = user.email || null
       if (!settings.show_school_grade) {
         profile.school_id = null
@@ -535,6 +589,16 @@ router.get('/:id/notes', async (req, res) => {
   const pageOffset = parseInt(req.query.offset) || 0
 
   try {
+    // Private profile: other users see no notes. Same reply shape as an
+    // empty list, so the page keeps working.
+    const [{ settings }, viewer] = await Promise.all([
+      fetchUserSettings(userId),
+      getViewer(req),
+    ])
+    if (isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({ notes: [] })
+    }
+
     const { data: rows, error } = await supabase
       .from('notes')
       .select(NOTE_SELECT)
@@ -571,6 +635,15 @@ router.get('/:id/questions', async (req, res) => {
   const pageOffset = parseInt(req.query.offset) || 0
 
   try {
+    // Private profile: other users see no questions.
+    const [{ settings }, viewer] = await Promise.all([
+      fetchUserSettings(userId),
+      getViewer(req),
+    ])
+    if (isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({ questions: [] })
+    }
+
     const { data: rows, error } = await supabase
       .from('questions')
       .select(QUESTION_SELECT)
@@ -609,6 +682,15 @@ router.get('/:id/answers', async (req, res) => {
   const pageOffset = parseInt(req.query.offset) || 0
 
   try {
+    // Private profile: other users see no answers.
+    const [{ settings }, viewer] = await Promise.all([
+      fetchUserSettings(userId),
+      getViewer(req),
+    ])
+    if (isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({ answers: [] })
+    }
+
     const { data: rows, error } = await supabase
       .from('answers')
       .select(ANSWER_SELECT)

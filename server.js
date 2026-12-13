@@ -6,6 +6,11 @@ require('dotenv').config()
 
 const app = express()
 
+// Trust one proxy hop so req.ip is the real client address behind a
+// reverse proxy (Vercel). The rate limiters in routes/auth.js count per
+// IP; without this they would see the proxy address for every request.
+app.set('trust proxy', 1)
+
 // Security middleware
 app.use(helmet({
   contentSecurityPolicy: {
