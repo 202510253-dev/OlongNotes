@@ -10,6 +10,11 @@
 //      every page load) exchanges the auth code for a session and
 //      stores it in olongnotes_token / olongnotes_user.
 //
+// Sign-in uses the PKCE flow: Google sends back a one-time ?code=, and
+// only this browser can trade it for a session (it holds the verifier).
+// No access token or refresh token travels in the URL any more, so a
+// link that carries someone else's token cannot sign this browser in.
+//
 // Dependencies (load order in HTML):
 //   1. api.js            — window.OlongNotes.api / setToken / clearToken
 //   2. supabase.min.js   — window.supabase.createClient
@@ -90,29 +95,6 @@
       const padded = part + '='.repeat((4 - (part.length % 4)) % 4)
       return JSON.parse(atob(padded))
     } catch (_) { return null }
-  }
-
-  // Google sends the user back with #access_token=... in the URL. The SDK
-  // reads that hash by itself, and it also checks the token with the server
-  // first. When that check fails, the page stayed signed out even though the
-  // token was in the URL. Build the session from the hash here instead, so
-  // login does not depend on the SDK check.
-  function sessionFromHash() {
-    const raw = window.location.hash || ''
-    if (!raw) return null
-    const p = new URLSearchParams(raw.replace(/^#/, ''))
-    const token = p.get('access_token')
-    if (!token) return null
-    const claims = decodeJwt(token) || {}
-    return {
-      access_token: token,
-      refresh_token: p.get('refresh_token') || '',
-      user: {
-        id: claims.sub || null,
-        email: claims.email || null,
-        user_metadata: claims.user_metadata || {},
-      },
-    }
   }
 
   function normalizeUser(supaUser) {
@@ -249,6 +231,8 @@
         console.log('[GG] Step 3 — createClient...')
         _supabase = sb.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
           auth: {
+            // PKCE: the redirect carries a one-time code, never a token.
+            flowType:         'pkce',
             persistSession:   true,
             autoRefreshToken: true,
             detectSessionInUrl: true,
@@ -258,43 +242,40 @@
         })
         console.log('[GG] client created:', !!_supabase, '| auth:', !!_supabase.auth)
 
-        // The client above uses detectSessionInUrl, so it may already have
-        // saved the session from the URL. Ask it for the refresh token too;
-        // ignore its error and use the token from the URL when it fails.
-        let hashSession = sessionFromHash()
-        if (hashSession && hashSession.refresh_token) {
-          const { data, error } = await _supabase.auth.setSession({
-            access_token: hashSession.access_token,
-            refresh_token: hashSession.refresh_token,
-          })
-          if (error) console.warn('[GG] setSession failed:', error.message)
-          else if (data && data.session) hashSession = data.session
-        }
+        // The client above has detectSessionInUrl, so it trades the ?code=
+        // from the redirect for a session while it initialises (it needs the
+        // verifier saved on this browser before sign-in). Nothing is read
+        // out of the URL by hand here.
+        const query = new URLSearchParams(window.location.search)
+        const cameFromOAuth = query.has('code') || query.has('error')
 
-        const cameFromOAuth = !!hashSession
         const hadTokenAtStart = !!(window.OlongNotes && window.OlongNotes.getToken && window.OlongNotes.getToken())
-        let session = hashSession || await _readSession()
+        let session = await _readSession()
         let restored = false
         if (!session) {
           session = await _restoreSession()
           restored = !!session
         }
         const signedIn = await _persistSession(session)
-        console.log('[GG] Init complete. from hash:', cameFromOAuth, '| restored:', restored, '| session:', !!session, '| signed in:', signedIn)
+        console.log('[GG] Init complete. from OAuth:', cameFromOAuth, '| restored:', restored, '| session:', !!session, '| signed in:', signedIn)
 
         // On the way back from Google, the page painted its signed-out
         // header before this async init finished, and script.js reads
         // localStorage only once. Reload once so the navbar and the
-        // buttons match the new session. Drop the token hash first — the
-        // session is in localStorage now, so reload will not re-prompt.
+        // buttons match the new session. Drop the one-time code first —
+        // the session is in localStorage now, so reload will not re-prompt.
         if (cameFromOAuth && signedIn) {
           let cleared = false
           try {
-            history.replaceState(null, '', window.location.pathname + window.location.search)
+            const clean = new URLSearchParams(window.location.search)
+            ;['code', 'state', 'error', 'error_code', 'error_description']
+              .forEach((key) => clean.delete(key))
+            const qs = clean.toString()
+            history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''))
             cleared = true
-          } catch (_) { /* older browsers: keep the hash, do not loop */ }
-          // Reload only after the hash is gone. A reload that keeps the hash
-          // would run this block again and never stop.
+          } catch (_) { /* older browsers: leave the URL, skip the reload */ }
+          // Reload only after the code is gone. A reload that keeps it would
+          // run this block again and never stop.
           if (cleared) window.location.reload()
         } else if (restored && signedIn && !hadTokenAtStart) {
           // The token was in our saved session but not in the page yet, so
