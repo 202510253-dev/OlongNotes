@@ -49,6 +49,40 @@
     } catch (_) { return null }
   }
 
+  // Reads the payload of a JWT without verifying it. Used only to get the
+  // name and email for the header; the server still verifies the token on
+  // every API call.
+  function decodeJwt(token) {
+    try {
+      const part = String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+      const padded = part + '='.repeat((4 - (part.length % 4)) % 4)
+      return JSON.parse(atob(padded))
+    } catch (_) { return null }
+  }
+
+  // Google sends the user back with #access_token=... in the URL. The SDK
+  // reads that hash by itself, and it also checks the token with the server
+  // first. When that check fails, the page stayed signed out even though the
+  // token was in the URL. Build the session from the hash here instead, so
+  // login does not depend on the SDK check.
+  function sessionFromHash() {
+    const raw = window.location.hash || ''
+    if (!raw) return null
+    const p = new URLSearchParams(raw.replace(/^#/, ''))
+    const token = p.get('access_token')
+    if (!token) return null
+    const claims = decodeJwt(token) || {}
+    return {
+      access_token: token,
+      refresh_token: p.get('refresh_token') || '',
+      user: {
+        id: claims.sub || null,
+        email: claims.email || null,
+        user_metadata: claims.user_metadata || {},
+      },
+    }
+  }
+
   function normalizeUser(supaUser) {
     if (!supaUser) return null
     const meta = supaUser.user_metadata || {}
@@ -158,14 +192,23 @@
         })
         console.log('[GG] client created:', !!_supabase, '| auth:', !!_supabase.auth)
 
-        // The client above uses detectSessionInUrl, so it reads the auth
-        // code in the URL by itself and reports any failure on the session.
-        // Do not call exchangeCodeForSession(location.href): that form is
-        // deprecated and wrapping it in an empty catch hid real errors.
-        const cameFromOAuth = /(^|[#&])access_token=/.test(window.location.hash)
-        const session = await _readSession()
+        // The client above uses detectSessionInUrl, so it may already have
+        // saved the session from the URL. Ask it for the refresh token too;
+        // ignore its error and use the token from the URL when it fails.
+        let hashSession = sessionFromHash()
+        if (hashSession && hashSession.refresh_token) {
+          const { data, error } = await _supabase.auth.setSession({
+            access_token: hashSession.access_token,
+            refresh_token: hashSession.refresh_token,
+          })
+          if (error) console.warn('[GG] setSession failed:', error.message)
+          else if (data && data.session) hashSession = data.session
+        }
+
+        const cameFromOAuth = !!hashSession
+        const session = hashSession || await _readSession()
         const signedIn = await _persistSession(session)
-        console.log('[GG] Init complete. session:', !!session)
+        console.log('[GG] Init complete. from hash:', cameFromOAuth, '| session:', !!session, '| signed in:', signedIn)
 
         // On the way back from Google, the page painted its signed-out
         // header before this async init finished, and script.js reads
@@ -173,10 +216,14 @@
         // buttons match the new session. Drop the token hash first — the
         // session is in localStorage now, so reload will not re-prompt.
         if (cameFromOAuth && signedIn) {
+          let cleared = false
           try {
             history.replaceState(null, '', window.location.pathname + window.location.search)
-          } catch (_) { /* older browsers: reload keeps the hash */ }
-          window.location.reload()
+            cleared = true
+          } catch (_) { /* older browsers: keep the hash, do not loop */ }
+          // Reload only after the hash is gone. A reload that keeps the hash
+          // would run this block again and never stop.
+          if (cleared) window.location.reload()
         }
         return true
       } catch (err) {
