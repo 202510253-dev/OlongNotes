@@ -369,9 +369,11 @@ function applyRole(role) {
   const navProfileChip = document.getElementById('navProfileChip');
   const navProfileName = document.getElementById('navProfileName');
   const navProfileAvatar = document.getElementById('navProfileAvatar');
+  const navLogoutBtn = document.getElementById('navLogoutBtn');
 
   if (navGuestActions) navGuestActions.hidden = isUser;
   if (navProfileChip) navProfileChip.hidden = !isUser;
+  if (navLogoutBtn) navLogoutBtn.hidden = !isUser;
   if (isUser && user) {
     if (navProfileName) navProfileName.textContent = user.name;
     if (navProfileAvatar) navProfileAvatar.textContent = user.initials;
@@ -1372,6 +1374,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const legacyLoginBtn = document.getElementById('navLoginBtn');
   const legacySignupBtn = document.getElementById('navSignupBtn');
   const legacyProfileIcon = document.querySelector('.profile-icon');
+  const navLogoutBtn = document.getElementById('navLogoutBtn');
 
   const heroContribBtn = document.getElementById('heroContribBtn');
   const heroUploadBtn = document.getElementById('heroUploadBtn');
@@ -1391,6 +1394,29 @@ document.addEventListener('DOMContentLoaded', () => {
     const selfId = u && (u.id || u.user_id);
     if (!selfId) return;
     window.location.href = `profile.html?user=${encodeURIComponent(selfId)}`;
+  });
+
+  // Log Out from the index navbar. The profile page was the only place to
+  // log out, and it needs a profile id — so a broken session left the user
+  // stuck signed in. This path needs no profile: it revokes the server
+  // session (best effort), ends the Supabase session and clears local keys.
+  navLogoutBtn?.addEventListener('click', async () => {
+    if (!confirm('Log out of OlongNotes?')) return;
+
+    const gw = window.OlongNotes && window.OlongNotes.googleAuth;
+    if (gw && typeof gw.signOutGoogle === 'function') {
+      try { await gw.signOutGoogle(); } catch (_) { /* clear anyway */ }
+    } else {
+      const ON = window.OlongNotes || {};
+      if (ON.api && ON.getToken && ON.getToken()) {
+        try { await ON.api.post('/auth/logout', null, { auth: true }); } catch (_) {}
+      }
+      if (ON.clearToken) ON.clearToken();
+      try { localStorage.removeItem(USER_STORAGE_KEY); } catch (_) {}
+      if (ON.clearSupabaseSession) ON.clearSupabaseSession();
+    }
+
+    window.location.href = 'index.html';
   });
 
   // Legacy navbar profile icon (document-viewer.html etc.) — same nav
