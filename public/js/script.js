@@ -407,6 +407,12 @@ function applyRole(role) {
   window.dispatchEvent(new CustomEvent('olongnotes:auth-changed', { detail: { role } }));
 }
 
+// Expose the repaint so other files can reset the header. auth-gateway.js
+// clears a session the server rejects after this page has painted, and
+// without a repaint the old avatar stayed with no working profile or logout.
+window.OlongNotes = window.OlongNotes || {};
+window.OlongNotes.applyRole = applyRole;
+
 document.addEventListener('DOMContentLoaded', () => {
   /* =======================================================
      APPLY ROLE — run FIRST

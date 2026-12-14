@@ -96,6 +96,17 @@
     if (_supabase) { try { await _supabase.auth.signOut({ scope: 'local' }) } catch (_) {} }
   }
 
+  // script.js paints the header once, at DOMContentLoaded, before this file
+  // finishes its async check. After we clear a dead login the header still
+  // showed the old avatar, with no profile behind it and no Log Out button.
+  // Repaint it as a guest so the Log In / Sign Up buttons come back.
+  function repaintAsGuest() {
+    const ON = window.OlongNotes || {}
+    if (typeof ON.applyRole === 'function') {
+      try { ON.applyRole('viewer') } catch (_) {}
+    }
+  }
+
   // True when the token can still be sent to the server (60 s of slack).
   function isTokenFresh(token) {
     const claims = decodeJwt(token)
@@ -197,6 +208,7 @@
       clearToken()
       try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
       clearStoredSession()
+      repaintAsGuest()
       return false
     }
     setToken(session.access_token)
@@ -220,6 +232,7 @@
       // key). Drop it. The next load shows the guest header and the Google
       // button works again; before this, the dead login stayed for ever.
       await clearLocalAuth()
+      repaintAsGuest()
       return false
     }
 
