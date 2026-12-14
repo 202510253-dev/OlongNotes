@@ -79,6 +79,23 @@
     try { localStorage.removeItem(SESSION_STORAGE_KEY) } catch (_) {}
   }
 
+  // Wipes every local auth key: our token, our user copy, our session copy,
+  // and the Supabase SDK session. Used when the server rejects the token, so
+  // the page falls back to a clean signed-out state instead of a signed-in
+  // page with no profile.
+  async function clearLocalAuth() {
+    clearToken()
+    try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
+    clearStoredSession()
+    const ON = window.OlongNotes || {}
+    if (typeof ON.clearSupabaseSession === 'function') {
+      ON.clearSupabaseSession()
+    } else {
+      try { localStorage.removeItem(SUPABASE_STORAGE_KEY) } catch (_) {}
+    }
+    if (_supabase) { try { await _supabase.auth.signOut({ scope: 'local' }) } catch (_) {} }
+  }
+
   // True when the token can still be sent to the server (60 s of slack).
   function isTokenFresh(token) {
     const claims = decodeJwt(token)
@@ -123,7 +140,11 @@
     const saved = readStoredSession()
     if (!saved || !saved.access_token) return null
 
-    if (isTokenFresh(saved.access_token)) {
+    // Use the raw stored token only when there is nothing to refresh with.
+    // When a refresh token exists, let the SDK take the session: it renews
+    // an old token. Checking `exp` alone kept a token that the server no
+    // longer accepts, so every load failed with 401.
+    if (isTokenFresh(saved.access_token) && !saved.refresh_token) {
       const claims = decodeJwt(saved.access_token) || {}
       return {
         access_token:  saved.access_token,
@@ -144,6 +165,9 @@
       })
       if (!error && data && data.session) return data.session
       console.warn('[GG] refresh failed:', error && error.message)
+      // Supabase refused the refresh token (revoked, or signed with an old
+      // key). Drop it, or every page load retries the same dead session.
+      if (error) clearStoredSession()
     } catch (err) {
       console.warn('[GG] refresh error:', err && err.message)
     }
@@ -161,6 +185,9 @@
       return (data && data.user) || null
     } catch (err) {
       console.warn('[GG] profile fetch failed:', err && err.message)
+      // 401 is the server saying the token is dead. Pass it up so the caller
+      // can clear the login instead of keeping a broken half-signed-in page.
+      if (err && err.status === 401) throw err
       return null
     }
   }
@@ -169,6 +196,7 @@
     if (!session || !session.access_token) {
       clearToken()
       try { localStorage.removeItem(USER_STORAGE_KEY) } catch (_) {}
+      clearStoredSession()
       return false
     }
     setToken(session.access_token)
@@ -179,7 +207,21 @@
     // is declared — an undefined reference here threw and left the page
     // signed out even though the token was already stored.
     const fallback = normalizeUser(session.user)
-    const profile = await fetchProfile()
+    let profile = null
+    let rejected = false
+    try {
+      profile = await fetchProfile()
+    } catch (err) {
+      rejected = true
+    }
+
+    if (rejected) {
+      // Token refused by the server (expired, revoked, or signed with an old
+      // key). Drop it. The next load shows the guest header and the Google
+      // button works again; before this, the dead login stayed for ever.
+      await clearLocalAuth()
+      return false
+    }
 
     if (!profile) {
       // The server lookup failed (network error, 5xx, slow reply). Do not
