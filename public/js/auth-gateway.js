@@ -108,15 +108,18 @@
   }
 
   // Asks the server to renew the cookie session with its refresh token.
+  // Returns { ok, rejected }. rejected is true only on a 401 (the server
+  // says the refresh token is dead). A network error or a 5xx is not a
+  // rejection, so the caller keeps the cached login.
   async function refreshSession() {
     const ON = window.OlongNotes || {}
-    if (!ON.api) return false
+    if (!ON.api) return { ok: false, rejected: false }
     try {
       await ON.api.post('/auth/refresh')
-      return true
+      return { ok: true, rejected: false }
     } catch (err) {
       console.warn('[GG] refresh failed:', err && err.message)
-      return false
+      return { ok: false, rejected: !!err && err.status === 401 }
     }
   }
 
@@ -138,10 +141,22 @@
     }
   }
 
+  function cacheProfile(profile, fallback) {
+    writeUser({
+      id:        profile.id || (fallback && fallback.id) || null,
+      auth_id:   profile.auth_id || (fallback && fallback.auth_id) || null,
+      username:  profile.username || (fallback && fallback.username) || 'user',
+      role:      profile.role || (fallback && fallback.role) || 'viewer',
+      school_id: profile.school_id || null,
+    })
+  }
+
   // Loads the profile from /auth/me and caches it. On 401, renews the
-  // cookie with /auth/refresh once and tries again. Returns true when
-  // the page has a usable signed-in user.
-  async function loadProfile(fallback, allowRefresh) {
+  // cookie with /auth/refresh once and tries again. Returns:
+  //   'ok'        profile loaded
+  //   'rejected'  the server rejected the session (401 after refresh)
+  //   'transient' could not check now (network or 5xx) — keep the cache
+  async function loadProfile(fallback) {
     let profile = null
     let rejected = false
     try {
@@ -150,36 +165,34 @@
       rejected = true
     }
 
-    if (rejected && allowRefresh) {
-      const refreshed = await refreshSession()
-      if (refreshed) {
+    if (rejected) {
+      // The access token may only be expired. Always try one refresh:
+      // with no cookie the server answers 401 at once, with no lookup.
+      const r = await refreshSession()
+      if (r.ok) {
         try {
           profile = await fetchProfile()
           rejected = false
         } catch (err) {
           rejected = true
         }
+      } else if (!r.rejected) {
+        if (fallback) cacheProfile(fallback, null)
+        return 'transient'
       }
     }
 
-    if (rejected) return false
+    if (rejected) return 'rejected'
 
     if (!profile) {
       // Network error or 5xx: keep a good cached user. The cookie stays,
       // so the next page load tries the lookup again.
-      if (readStoredUser()) return true
-      if (fallback) { writeUser(fallback); return true }
-      return false
+      if (fallback) cacheProfile(fallback, null)
+      return 'transient'
     }
 
-    writeUser({
-      id:        profile.id || null,
-      auth_id:   profile.auth_id || (fallback && fallback.auth_id) || null,
-      username:  profile.username || (fallback && fallback.username) || 'user',
-      role:      profile.role || (fallback && fallback.role) || 'viewer',
-      school_id: profile.school_id || null,
-    })
-    return true
+    cacheProfile(profile, fallback)
+    return 'ok'
   }
 
   // Moves a login saved by the old version (tokens in localStorage) into
@@ -221,18 +234,32 @@
         if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) throw new Error('Config incomplete.')
 
         console.log('[GG] Step 3 — createClient...')
+        // supabase-js ignores `storage` when persistSession is false and
+        // uses a memory store. That lost the PKCE code verifier on the
+        // redirect to Google, so the code exchange failed. This adapter
+        // saves ONLY the code verifier in localStorage; the session
+        // itself is never written to the page.
+        const verifierStorage = {
+          getItem(key) {
+            try { return /-code-verifier$/.test(key) ? localStorage.getItem(key) : null } catch (_) { return null }
+          },
+          setItem(key, value) {
+            try { if (/-code-verifier$/.test(key)) localStorage.setItem(key, value) } catch (_) {}
+          },
+          removeItem(key) {
+            try { if (/-code-verifier$/.test(key)) localStorage.removeItem(key) } catch (_) {}
+          },
+        }
         _supabase = sb.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
           auth: {
             // PKCE: the redirect carries a one-time code, never a token.
             flowType:           'pkce',
-            // The session stays in memory only, long enough to send the
-            // tokens to POST /api/auth/session. The server keeps them in
-            // the HttpOnly cookie; nothing is saved here.
-            persistSession:     false,
+            // Only the code verifier is persisted (see adapter above).
+            // No session or token is ever saved by the SDK.
+            persistSession:     true,
             autoRefreshToken:   false,
             detectSessionInUrl: true,
-            // The PKCE code verifier must survive the redirect to Google.
-            storage:            window.localStorage,
+            storage:            verifierStorage,
             storageKey:         SUPABASE_STORAGE_KEY,
           },
         })
@@ -240,7 +267,6 @@
         const ON = window.OlongNotes || {}
         const query = new URLSearchParams(window.location.search)
         const cameFromOAuth = query.has('code') || query.has('error')
-        const hadTokenAtStart = !!(ON.getToken && ON.getToken())
         let restored = false
         let signedIn = false
 
@@ -259,10 +285,13 @@
             const stored = await postSession(session.access_token, session.refresh_token)
             if (stored) {
               if (typeof ON.setToken === 'function') ON.setToken('cookie')
-              signedIn = await loadProfile(normalizeUser(session.user), false)
-              if (!signedIn) {
+              const state = await loadProfile(normalizeUser(session.user))
+              if (state === 'rejected') {
                 await clearLocalAuth()
                 repaintAsGuest()
+              } else {
+                signedIn = true
+                if (typeof ON.applyRole === 'function') ON.applyRole('user')
               }
             } else {
               await clearLocalAuth()
@@ -274,45 +303,36 @@
           // SDK keys and the old localStorage token keys.
           if (typeof ON.clearSupabaseSession === 'function') ON.clearSupabaseSession()
           await migrateLegacySession()
-        } else {
-          // Normal page load: the cookie is the session.
-          restored = await migrateLegacySession()
-          // Only try a refresh when this browser had a session before.
-          signedIn = await loadProfile(null, hadTokenAtStart)
-          if (signedIn) {
-            if (typeof ON.setToken === 'function') ON.setToken('cookie')
-          } else {
-            await clearLocalAuth()
-            repaintAsGuest()
-          }
-        }
 
-        console.log('[GG] Init complete. from OAuth:', cameFromOAuth, '| restored:', restored, '| session:', signedIn, '| signed in:', signedIn)
-
-        // On the way back from Google, the page painted its signed-out
-        // header before this async init finished, and script.js reads the
-        // stored state only once. Reload once so the navbar and the
-        // buttons match the new session. Drop the one-time code first.
-        if (cameFromOAuth && signedIn) {
-          let cleared = false
+          // Remove the one-time code from the address bar. No reload: a
+          // full reload is slow and repeats every lookup on the page.
           try {
             const clean = new URLSearchParams(window.location.search)
             ;['code', 'state', 'error', 'error_code', 'error_description']
               .forEach((key) => clean.delete(key))
             const qs = clean.toString()
             history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''))
-            cleared = true
-          } catch (_) { /* older browsers: leave the URL, skip the reload */ }
-          if (cleared) {
-            window.location.reload()
-          } else if (typeof ON.applyRole === 'function') {
-            ON.applyRole('user')
+          } catch (_) { /* older browsers: leave the URL */ }
+        } else {
+          // Normal page load: the cookie is the session.
+          restored = await migrateLegacySession()
+          const state = await loadProfile(null)
+          if (state === 'ok') {
+            signedIn = true
+            if (typeof ON.setToken === 'function') ON.setToken('cookie')
+            // Repaint the header now (no reload needed when the marker
+            // was missing but the cookie was valid).
+            if (typeof ON.applyRole === 'function') ON.applyRole('user')
+          } else if (state === 'rejected') {
+            await clearLocalAuth()
+            repaintAsGuest()
+          } else if (ON.getToken && ON.getToken()) {
+            // Transient server/network error: keep the cached login.
+            signedIn = true
           }
-        } else if (signedIn && !hadTokenAtStart) {
-          // The session is in the cookie but the page painted the guest
-          // state. Reload once; the next load sees the marker at once.
-          window.location.reload()
         }
+
+        console.log('[GG] Init complete. from OAuth:', cameFromOAuth, '| restored:', restored, '| session:', signedIn, '| signed in:', signedIn)
         return true
       } catch (err) {
         console.error('[GG] INIT FAILED:', err && err.message, err)

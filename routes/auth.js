@@ -321,31 +321,17 @@ router.post('/refresh', async (req, res) => {
 // row on first call, so a first Google login still gets a full profile.
 
 router.get('/me', auth, async (req, res) => {
-    try {
-        const { data: profile, error } = await supabase
-            .from('users')
-            .select('id, auth_id, user_name, role, school_id')
-            .eq('id', req.user.id)
-            .maybeSingle()
-
-        if (error || !profile) {
-            console.error('[auth] me lookup error:', error)
-            return res.status(404).json({ message: 'User profile not found.' })
-        }
-
-        return res.status(200).json({
-            user: {
-                id: profile.id,
-                auth_id: profile.auth_id,
-                username: profile.user_name,
-                role: profile.role,
-                school_id: profile.school_id,
-            },
-        })
-    } catch (err) {
-        console.error('[auth] me exception:', err)
-        return res.status(500).json({ message: 'Server error. Please try again later.' })
-    }
+    // The auth middleware already loaded this profile row. Reuse it here
+    // instead of a second users query on every page load.
+    return res.status(200).json({
+        user: {
+            id: req.user.id,
+            auth_id: req.user.auth_id,
+            username: req.user.username,
+            role: req.user.role,
+            school_id: req.user.school_id,
+        },
+    })
 })
 
 // POST api/auth/logout

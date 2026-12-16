@@ -29,7 +29,7 @@ async function ensureProfile(authUserId, { email, fullName } = {}) {
   // Fast path: profile already exists.
   const { data: existing, error: lookupErr } = await supabase
     .from('users')
-    .select('id, user_name, role, account_status, school_id')
+    .select('id, auth_id, user_name, role, account_status, school_id')
     .eq('auth_id', authUserId)
     .maybeSingle()
 
@@ -74,7 +74,7 @@ async function ensureProfile(authUserId, { email, fullName } = {}) {
       account_status: 'active',
       created_at: new Date().toISOString(),
     })
-    .select('id, user_name, role, account_status, school_id')
+    .select('id, auth_id, user_name, role, account_status, school_id')
     .maybeSingle()
 
   if (insertErr) {
@@ -104,7 +104,7 @@ const auth = async (req, res, next) => {
     // S3 - Get internal bigint id + role from users table
     let { data: profile, error: profileError } = await supabase
       .from('users')
-      .select('id, role, account_status')
+      .select('id, auth_id, user_name, role, account_status, school_id')
       .eq('auth_id', authUser.id)
       .single()
 
@@ -132,7 +132,9 @@ const auth = async (req, res, next) => {
         req.user = {
             id: profile.id,       // bigint - use this for notes, answers, questions FK writes
             auth_id: authUser.id, // uuid - only for auth-specific lookups
-            role: profile.role
+            role: profile.role,
+            username: profile.user_name || null,
+            school_id: profile.school_id != null ? profile.school_id : null,
         }
 
         next()
