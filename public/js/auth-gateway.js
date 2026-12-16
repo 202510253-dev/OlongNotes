@@ -117,22 +117,6 @@
     }
   }
 
-  // Asks the server to renew the cookie session with its refresh token.
-  // Returns { ok, rejected }. rejected is true only on a 401 (the server
-  // says the refresh token is dead). A network error or a 5xx is not a
-  // rejection, so the caller keeps the cached login.
-  async function refreshSession() {
-    const ON = window.OlongNotes || {}
-    if (!ON.api) return { ok: false, rejected: false }
-    try {
-      await ON.api.post('/auth/refresh')
-      return { ok: true, rejected: false }
-    } catch (err) {
-      console.warn('[GG] refresh failed:', err && err.message)
-      return { ok: false, rejected: !!err && err.status === 401 }
-    }
-  }
-
   // Google sign-in gives us the Supabase Auth user only: the real bigint
   // id (used by notes.user_id for uploads) and the real role live in the
   // public.users row. Ask the server for that row and cache it.
@@ -161,46 +145,44 @@
     })
   }
 
-  // Loads the profile from /auth/me and caches it. On 401, renews the
-  // cookie with /auth/refresh once and tries again. Returns:
+  // Loads the profile from /auth/me and caches it. Returns:
   //   'ok'        profile loaded
   //   'rejected'  the server rejected the session (401 after refresh)
   //   'transient' could not check now (network or 5xx) — keep the cache
+  // apiFetch() already refreshes once and retries on a 401 when the
+  // signed-in marker is set. It also clears the marker on a real rejection.
   async function loadProfile(fallback) {
+    const ON = window.OlongNotes || {}
+    const keepCache = (state) => {
+      if (fallback) cacheProfile(fallback, null)
+      return state
+    }
+
     let profile = null
-    let rejected = false
     try {
       profile = await fetchProfile()
     } catch (err) {
-      rejected = true
-    }
+      if (!err || err.status !== 401) return keepCache('transient')
 
-    if (rejected) {
-      // The access token may only be expired. Always try one refresh:
-      // with no cookie the server answers 401 at once, with no lookup.
-      const r = await refreshSession()
-      if (r.ok) {
-        try {
-          profile = await fetchProfile()
-          rejected = false
-        } catch (err) {
-          rejected = true
-        }
-      } else if (!r.rejected) {
-        if (fallback) cacheProfile(fallback, null)
-        return 'transient'
+      if (ON.getToken && ON.getToken()) {
+        // apiFetch tried the shared refresh. The marker is gone only on
+        // a real rejection; if it is still set, the refresh was transient.
+        return ON.getToken() ? keepCache('transient') : 'rejected'
+      }
+
+      // No marker, so apiFetch did not refresh. The cookie may still be
+      // good: refresh once through the same shared call.
+      const r = await ON.refreshSession()
+      if (!r.ok) return keepCache(r.rejected ? 'rejected' : 'transient')
+      try {
+        profile = await fetchProfile()
+      } catch (err2) {
+        if (!err2 || err2.status !== 401) return keepCache('transient')
+        return 'rejected'
       }
     }
 
-    if (rejected) return 'rejected'
-
-    if (!profile) {
-      // Network error or 5xx: keep a good cached user. The cookie stays,
-      // so the next page load tries the lookup again.
-      if (fallback) cacheProfile(fallback, null)
-      return 'transient'
-    }
-
+    if (!profile) return keepCache('transient')
     cacheProfile(profile, fallback)
     return 'ok'
   }

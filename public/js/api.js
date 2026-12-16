@@ -15,9 +15,10 @@
 //   await window.OlongNotes.api.post('/notes', formData, { auth: true });
 //
 // Errors: throws ApiError with { status, message, raw }.
+// A 401 on a normal API call is handled here: one cookie refresh, then one
+// retry. The login state is cleared only when the refresh is rejected.
 //   try { await api.get(...) } catch (e) {
-//     if (e.status === 401) { /* force logout */ }
-//     else { showInlineError(e.message); }
+//     showInlineError(e.message);
 //   }
 //
 // Helpers also exposed:
@@ -105,7 +106,7 @@
           () => ({ ok: true, rejected: false }),
           (err) => ({ ok: false, rejected: !!err && err.status === 401 })
         )
-        .then((result) => { refreshInFlight = null; return result; });
+        .finally(() => { refreshInFlight = null; });
     }
     return refreshInFlight;
   }
@@ -216,5 +217,6 @@ window.OlongNotes.api = { get, post, patch, delete: del, upload };
   window.OlongNotes.setToken = setToken;
   window.OlongNotes.clearToken = clearToken;
   window.OlongNotes.clearSupabaseSession = clearSupabaseSession;
+  window.OlongNotes.refreshSession = refreshCookieSession;
   window.OlongNotes.escapeHtml = escapeHtml;
 })();
