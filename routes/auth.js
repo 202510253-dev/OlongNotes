@@ -6,6 +6,12 @@ const { body, validationResult } = require('express-validator')
 const { rateLimit, ipKeyGenerator } = require('express-rate-limit')
 const auth = require ('../middleware/auth')
 const { ensureProfile } = require ('../middleware/auth')
+const {
+    readSessionCookie,
+    setSessionCookie,
+    clearSessionCookie,
+    getRequestToken,
+} = require('../middleware/session-cookie')
 
 // ---------- Rate limits (login / register) ----------
 // In-memory counters, one store per limiter. Each server instance counts
@@ -243,6 +249,67 @@ router.post('/login', loginLimiter, [
     }
 })
 
+// POST api/auth/session
+// Stores the Supabase session (access + refresh token) in an HttpOnly
+// cookie so page scripts cannot read the tokens.
+//
+// The browser gets its tokens from Supabase (Google sign-in) and sends
+// them here once over HTTPS. The server checks the access token, then
+// sets the cookie. The tokens are never stored in localStorage again.
+
+router.post('/session', async (req, res) => {
+    const { access_token, refresh_token } = req.body || {}
+
+    if (!access_token || typeof access_token !== 'string') {
+        return res.status(400).json({ message: 'No access token.' })
+    }
+
+    try {
+        const { data: { user }, error } = await supabase.auth.getUser(access_token)
+        if (error || !user) {
+            return res.status(401).json({ message: 'Unauthorized. Invalid or expired token.' })
+        }
+
+        setSessionCookie(req, res, {
+            access_token,
+            refresh_token: typeof refresh_token === 'string' ? refresh_token : '',
+        })
+        return res.status(200).json({ message: 'Session stored.' })
+    } catch (err) {
+        console.error('[auth] session error:', err)
+        return res.status(500).json({ message: 'Server error. Please try again later.' })
+    }
+})
+
+// POST api/auth/refresh
+// Renews the cookie session with the refresh token kept in the cookie.
+// Returns no tokens to the page: the new tokens go back into a new
+// HttpOnly cookie only.
+
+router.post('/refresh', async (req, res) => {
+    const saved = readSessionCookie(req)
+    if (!saved || !saved.refresh_token) {
+        clearSessionCookie(req, res)
+        return res.status(401).json({ message: 'No session to refresh.' })
+    }
+
+    try {
+        const { data, error } = await createAuthClient().auth.refreshSession({
+            refresh_token: saved.refresh_token,
+        })
+        if (error || !data || !data.session) {
+            clearSessionCookie(req, res)
+            return res.status(401).json({ message: 'Session expired.' })
+        }
+
+        setSessionCookie(req, res, data.session)
+        return res.status(200).json({ message: 'Session refreshed.' })
+    } catch (err) {
+        console.error('[auth] refresh error:', err)
+        return res.status(500).json({ message: 'Server error. Please try again later.' })
+    }
+})
+
 // GET api/auth/me
 // PROTECTED - returns the caller's public.users row.
 // Google sign-in only knows the Supabase Auth UUID until this runs. The
@@ -288,7 +355,8 @@ router.get('/me', auth, async (req, res) => {
 // devices stay signed in (that is what /signout-all is for).
 
 router.post('/logout', auth, async (req, res) => {
-    const token = (req.headers.authorization || '').split(' ')[1]
+    const token = getRequestToken(req)
+    clearSessionCookie(req, res)
     if (!token) {
         return res.status(400).json({ message: 'No session token found.' })
     }
@@ -380,7 +448,8 @@ router.post('/change-password', auth, [
 // frontend clears its token and returns to the home page afterwards.
 
 router.post('/signout-all', auth, async (req, res) => {
-    const token = (req.headers.authorization || '').split(' ')[1]
+    const token = getRequestToken(req)
+    clearSessionCookie(req, res)
     if (!token) {
         return res.status(400).json({ message: 'No session token found.' })
     }

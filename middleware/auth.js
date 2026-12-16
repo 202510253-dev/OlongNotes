@@ -1,4 +1,5 @@
 const { supabase, supabaseAdmin } = require('../supabase')
+const { getRequestToken } = require('./session-cookie')
 
 // ---------- MAKE SURE TO READ THE BASIC API AND AUTH ----------
 // auth middleware
@@ -85,14 +86,12 @@ async function ensureProfile(authUserId, { email, fullName } = {}) {
 
 const auth = async (req, res, next) => {
     try {
-        // S1 - READ TOKEN
-        const authHeader = req.headers.authorization
+        // S1 - READ TOKEN (Bearer header, or the HttpOnly session cookie)
+        const token = getRequestToken(req)
 
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        if (!token) {
             return res.status(401).json({ message: 'Unauthorized. No token provided.' })
         }
-
-        const token = authHeader.split(' ')[1]
 
         // S2 - VERIFY TOKEN W SUPABASE AUTH
         // This confirms the token is real, not expired, not tampered with

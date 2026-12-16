@@ -21,6 +21,7 @@ const express = require('express')
 const router = express.Router()
 const { supabase, supabaseAdmin } = require('../supabase')
 const auth = require('../middleware/auth')
+const { getRequestToken } = require('../middleware/session-cookie')
 const multer = require('multer')
 const { randomUUID } = require('crypto')
 
@@ -97,13 +98,10 @@ async function fetchUserSettings(userId) {
 // The public profile routes are open, so this is an OPTIONAL check: it
 // lets the owner and admins see a private profile.
 async function getViewer(req) {
-  const header = req.headers.authorization || ''
-  if (!header.startsWith('Bearer ')) return null
+  const token = getRequestToken(req)
+  if (!token) return null
 
   try {
-    const token = header.slice(7).trim()
-    if (!token) return null
-
     const { data: { user: authUser }, error } = await supabase.auth.getUser(token)
     if (error || !authUser) return null
 

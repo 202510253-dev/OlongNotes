@@ -3,6 +3,7 @@ const router = express.Router()
 const { supabase, supabaseAdmin } = require('../supabase')
 const { body, validationResult } = require('express-validator')
 const auth = require('../middleware/auth')
+const { getRequestToken } = require('../middleware/session-cookie')
 const multer = require('multer')
 const { randomUUID } = require('crypto')
 const { writeActivity } = require('./activities')
@@ -351,11 +352,9 @@ async function privateUserIds() {
 // Returns the caller's users row ({ id, role }) for a valid Bearer token,
 // or null. Optional: the feed stays public.
 async function optionalViewer(req) {
-  const header = req.headers.authorization || ''
-  if (!header.startsWith('Bearer ')) return null
+  const token = getRequestToken(req)
+  if (!token) return null
   try {
-    const token = header.slice(7).trim()
-    if (!token) return null
     const { data: { user: authUser }, error } = await supabase.auth.getUser(token)
     if (error || !authUser) return null
     const { data: row, error: rowError } = await supabaseAdmin
@@ -555,9 +554,8 @@ router.get('/:id', async (req, res) => {
         // if present. Never rejects — unauthenticated viewers see the
         // note without the per-user flags.
         let viewerUserId = null
-        const authHeader = req.headers.authorization
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-          const token = authHeader.split(' ')[1]
+        const token = getRequestToken(req)
+        if (token) {
           const { data: { user: authUser } } = await supabase.auth.getUser(token)
           if (authUser) {
             const { data: profile } = await supabase

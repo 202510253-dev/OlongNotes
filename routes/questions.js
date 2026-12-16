@@ -40,6 +40,7 @@ const express = require('express')
 const router = express.Router()
 const { supabase, supabaseAdmin } = require('../supabase')
 const auth = require('../middleware/auth')
+const { getRequestToken } = require('../middleware/session-cookie')
 const { writeActivity } = require('./activities')
 
 // ---------- Constants ----------
@@ -249,9 +250,8 @@ async function toggleQuestionInteraction(req, res, {
 // for anonymous viewers — they get the question/answer list without
 // viewer-specific flags and without an activity_log entry.
 async function resolveViewerUserId(req) {
-  const authHeader = req.headers.authorization
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null
-  const token = authHeader.split(' ')[1]
+  const token = getRequestToken(req)
+  if (!token) return null
   try {
     const { data: { user: authUser } } = await supabase.auth.getUser(token)
     if (!authUser) return null
