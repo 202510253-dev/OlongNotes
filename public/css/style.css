@@ -3067,3 +3067,74 @@ body.upload-modal-open .footer {
     margin-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
+
+/* ===================== RICH-TEXT OUTPUT (js/rich-text.js) ===================== */
+.rt-content {
+  white-space: normal;
+}
+.rt-content p {
+  margin: 0 0 0.5em;
+}
+.rt-content ul {
+  margin: 0 0 0.5em;
+  padding-left: 1.3em;
+  list-style: disc;
+}
+.rt-content li {
+  margin: 0 0 0.2em;
+}
+.rt-content strong {
+  font-weight: 700;
+}
+.rt-content em {
+  font-style: italic;
+}
+.rt-content > :first-child {
+  margin-top: 0;
+}
+.rt-content > :last-child {
+  margin-bottom: 0;
+}
+.rt-math {
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1.2;
+}
+.rt-math math {
+  font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "Times New Roman", serif;
+  font-size: 1.08em;
+}
+
+/* ===================== EMOJI PICKER (js/toolbar.js) ===================== */
+.emoji-picker {
+  position: fixed;
+  z-index: 9999;
+  width: 264px;
+  max-height: 220px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 2px;
+  padding: 8px;
+  border-radius: 12px;
+  background: var(--surface, #ffffff);
+  border: 1px solid rgba(128, 140, 160, 0.3);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+}
+.emoji-picker[hidden] {
+  display: none;
+}
+.emoji-picker__item {
+  font-size: 1.15rem;
+  line-height: 1;
+  padding: 6px 0;
+  border: 0;
+  background: transparent;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.emoji-picker__item:hover,
+.emoji-picker__item:focus-visible {
+  background: rgba(61, 107, 240, 0.12);
+  outline: none;
+}

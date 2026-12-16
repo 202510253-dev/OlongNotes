@@ -21,6 +21,17 @@
       ? window.OlongNotes.escapeHtml(s)
       : String(s == null ? '' : s);
 
+  // Safe rich-text formatter (js/rich-text.js). Escapes user text first.
+  // Falls back to escaped plain text when the script is missing.
+  function rtHtml(s) {
+    const r = window.OlongNotes && window.OlongNotes.richText;
+    return r ? r.toHtml(s) : esc(s == null ? '' : s);
+  }
+  function rtInline(s) {
+    const r = window.OlongNotes && window.OlongNotes.richText;
+    return r ? r.toInline(s) : esc(s == null ? '' : s);
+  }
+
   // Local helpers (browse-community.js is feed-only; keep this page
   // self-contained rather than importing from another page's script).
   const initials = (name) => (name && name.trim ? name.trim().charAt(0).toUpperCase() : '?');
@@ -382,8 +393,8 @@ function renderQuestionDetail(q) {
             '</div>' +
           '</div>' +
 
-          '<p class="question-row__text">' + esc(q.title || '') + '</p>' +
-          '<p class="question-row__desc">' + esc(q.body || '') + '</p>' +
+          '<p class="question-row__text">' + rtInline(q.title || '') + '</p>' +
+          '<div class="question-row__desc">' + rtHtml(q.body) + '</div>' +
 
           ((q.tags && q.tags.length) ? '<div class="question-row__tags">' +
             q.tags.map((t) => '<span class="tag tag--hash" style="--tag-tint:' + tint + '">#' + esc(t) + '</span>').join('') +
@@ -475,7 +486,7 @@ function renderQuestionDetail(q) {
             '<span class="comment-item__time">' + esc(relativeTime(a.created_at)) + '</span>' +
             answerMenu +
           '</div>' +
-'<div class="comment-item__text">' + esc(a.content || '') + '</div>' +
+'<div class="comment-item__text">' + rtHtml(a.content) + '</div>' +
           '<div class="comment-item__footer">' +
             '<button class="answer-like-count' + (a.viewer_has_liked ? ' is-liked' : '') + '" type="button" data-answer-like="' + esc(a.id) + '" data-count="' + esc(a.likes_count || 0) + '" aria-pressed="' + (a.viewer_has_liked ? 'true' : 'false') + '">' +
               '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3Zm0 0 4.5-8a2 2 0 0 1 3.6 1.2L14.5 8H19a2 2 0 0 1 2 2.3l-1.2 7A2 2 0 0 1 17.8 19H10a3 3 0 0 1-3-3v-5Z"/></svg>' +

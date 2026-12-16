@@ -31,6 +31,12 @@
       ? window.OlongNotes.escapeHtml(s)
       : String(s == null ? '' : s);
 
+  // Safe inline rich text for the question title (js/rich-text.js).
+  function rtInline(s) {
+    const r = window.OlongNotes && window.OlongNotes.richText;
+    return r ? r.toInline(s) : esc(s == null ? '' : s);
+  }
+
   const params = new URLSearchParams(window.location.search);
   const questionId = params.get('id');
 
@@ -173,7 +179,7 @@
       const bucket = bucketForGrade(q.grade_level);
       contextEl.innerHTML =
         '<p class="answer-context__label">You are answering</p>' +
-        '<p class="answer-context__title">' + esc(q.title || '') + '</p>' +
+        '<p class="answer-context__title">' + rtInline(q.title || '') + '</p>' +
         '<div class="answer-context__pills">' +
           '<span class="answer-context__pill answer-context__pill--subject">' + esc(subjectName) + '</span>' +
           '<span class="answer-context__pill answer-context__pill--' + bucket + '">' + esc(BUCKET_LABEL[bucket] || 'All Levels') + '</span>' +

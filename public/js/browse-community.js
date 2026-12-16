@@ -68,6 +68,12 @@
   const esc = (s) => window.OlongNotes && window.OlongNotes.escapeHtml
     ? window.OlongNotes.escapeHtml(s)
     : String(s == null ? '' : s);
+
+  // Safe inline rich text for question titles (js/rich-text.js).
+  function rtInline(s) {
+    const r = window.OlongNotes && window.OlongNotes.richText;
+    return r ? r.toInline(s) : esc(s == null ? '' : s);
+  }
   // Shared avatar helper (js/avatar.js). Resolves to a no-op stub if
   // the file didn't load for some reason — the page still renders the
   // colored initials fallback in that case via tintFor() + initials().
@@ -178,7 +184,7 @@
           statusBadge +
         '</div>' +
         (subjectName ? '<div class="question-row__subject" style="--tag-tint:' + tint + '">#' + esc(subjectName) + '</div>' : '') +
-        '<a class="question-row__text question-row__text--clickable" href="question.html?id=' + encodeURIComponent(q.id) + '">' + esc(title) + '</a>' +
+        '<a class="question-row__text question-row__text--clickable" href="question.html?id=' + encodeURIComponent(q.id) + '">' + rtInline(title) + '</a>' +
         '<div class="question-row__footer">' +
           '<button class="like-btn' + likedClass + '" type="button" aria-pressed="' + likePressed + '" data-count="' + esc(likeCount) + '">' +
             heartIcon +
@@ -555,6 +561,11 @@
       const toolbar = document.querySelector('.ask-toolbar');
       if (toolbar && window.OlongNotesToolbar && typeof window.OlongNotesToolbar.init === 'function') {
         window.OlongNotesToolbar.init(toolbar, descTextarea);
+      }
+      // Emoji button sits in the attach row, outside the toolbar.
+      const emojiBtn = document.getElementById('askAttachEmoji');
+      if (emojiBtn && window.OlongNotesToolbar && typeof window.OlongNotesToolbar.initEmoji === 'function') {
+        window.OlongNotesToolbar.initEmoji(emojiBtn, descTextarea);
       }
     }
 
