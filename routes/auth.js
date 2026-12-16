@@ -201,7 +201,6 @@ router.post('/login', loginLimiter, [
         }
 
         const authUserId = authData.user.id
-        const token = authData.session.access_token
 
         // Step 2 - Retrieve profile using auth_id (uuid), not id (bigint)
         // We also select the internal bigint id - needed for all downstream writes
@@ -233,11 +232,11 @@ router.post('/login', loginLimiter, [
         // only a signed-in marker; it never stores the tokens.
         setSessionCookie(req, res, authData.session)
 
-        // Return both IDs + role to frontend
+        // Return both IDs + role to frontend. No token in the body:
+        // the session is only in the HttpOnly cookie.
         // id = bigint, used for all note/answer/question writes downstream
         // auth_id = uuid, used for auth comparisons
         return res.status(200).json({
-            token,
             user: {
                 id: profile.id,
                 auth_id: authUserId,

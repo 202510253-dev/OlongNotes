@@ -795,7 +795,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         try {
           const data = await api.post('/auth/login', { email, password });
-          setToken(data.token);
+          // The server sets the session cookie. Mark the page as signed in.
+          setToken('session');
           writeStoredUser(data.user);
           applyRole('user');
           authModal.close();
@@ -839,7 +840,7 @@ document.addEventListener('DOMContentLoaded', () => {
           await api.post('/auth/register', { username, email, password });
           // Register returns NO token. Chain a login.
           const login = await api.post('/auth/login', { email, password });
-          setToken(login.token);
+          setToken('session');
           writeStoredUser(login.user);
           applyRole('user');
           authModal.close();
