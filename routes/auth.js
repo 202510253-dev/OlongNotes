@@ -229,7 +229,11 @@ router.post('/login', loginLimiter, [
             return res.status(403).json({ message: 'Your account has been suspended. Contact support.' })
         }
 
-        // Step 4 - Return token + both IDs + role to frontend
+        // Step 4 - Put the session in the HttpOnly cookie. The page keeps
+        // only a signed-in marker; it never stores the tokens.
+        setSessionCookie(req, res, authData.session)
+
+        // Return both IDs + role to frontend
         // id = bigint, used for all note/answer/question writes downstream
         // auth_id = uuid, used for auth comparisons
         return res.status(200).json({

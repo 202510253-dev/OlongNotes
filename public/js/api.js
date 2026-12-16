@@ -2,7 +2,10 @@
 // Single source of truth for talking to the backend.
 // Every page that needs to fetch /api/* goes through apiFetch().
 //
-// Storage: JWT lives in localStorage under 'olongnotes_token'.
+// Session: the server keeps the tokens in an HttpOnly cookie. Page
+// scripts cannot read them, and no token is stored in localStorage.
+// localStorage holds only a signed-in marker ('olongnotes_signed_in')
+// so the page knows the user is signed in.
 // Base URL: '/api' (relative — same origin as the frontend, so no CORS).
 //
 // Usage:
@@ -25,34 +28,39 @@
 (function () {
   'use strict';
 
-  const TOKEN_KEY = 'olongnotes_token';
+  const SIGNED_IN_KEY = 'olongnotes_signed_in';
+  // Old keys from the version that kept tokens in localStorage.
+  const LEGACY_KEYS = ['olongnotes_token', 'olongnotes_supabase_session'];
   const BASE = '/api';
   // Key prefix the Supabase SDK uses for its stored session on this page.
-  // auth-gateway.js creates the client with this exact storage key.
   const SUPABASE_KEY_PREFIX = 'sb-' + (location.hostname || 'localhost') + '-auth-token';
 
-  // ---------- Token helpers ----------
+  // ---------- Session helpers ----------
+  // getToken() returns a marker, not a token. Callers use it only to
+  // ask "is a user signed in?". The real token stays in the cookie.
   function getToken() {
-    try { return localStorage.getItem(TOKEN_KEY); }
+    try { return localStorage.getItem(SIGNED_IN_KEY) ? 'session' : null; }
     catch (_) { return null; }
   }
 
+  // The server sets the cookie on /auth/login. Here we only mark the
+  // page as signed in. The token argument is ignored and never stored.
   function setToken(token) {
     try {
-      if (token) localStorage.setItem(TOKEN_KEY, token);
+      if (token) localStorage.setItem(SIGNED_IN_KEY, '1');
       else clearToken();
     } catch (_) { /* private mode / quota — non-fatal */ }
   }
 
   function clearToken() {
-    try { localStorage.removeItem(TOKEN_KEY); }
-    catch (_) { /* non-fatal */ }
+    try {
+      localStorage.removeItem(SIGNED_IN_KEY);
+      LEGACY_KEYS.forEach((key) => localStorage.removeItem(key));
+    } catch (_) { /* non-fatal */ }
   }
 
-  // Removes the Supabase SDK session (access + refresh token, code
-  // verifier) saved in localStorage. Without this, the next page load
-  // that runs auth-gateway.js restores the login from that session and
-  // writes the token back into olongnotes_token.
+  // Removes any Supabase SDK keys (old stored session, PKCE code verifier)
+  // from localStorage.
   function clearSupabaseSession() {
     try {
       const doomed = [];
@@ -82,10 +90,6 @@
     if (!isForm && body !== null) {
       headers['Content-Type'] = 'application/json';
     }
-    if (auth) {
-      const token = getToken();
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-    }
 
     let payload = body;
     if (body !== null && !isForm && typeof body !== 'string') {
@@ -98,6 +102,7 @@
         method,
         headers,
         body: payload,
+        credentials: 'same-origin',
       });
     } catch (networkErr) {
       // fetch() only rejects on network errors / CORS / abort.
