@@ -336,7 +336,10 @@ router.post('/', auth, async (req, res) => {
     : []
 
   try {
-    const { data: question, error: insertError } = await supabase
+    // Service-role insert: the request is already authenticated by the
+    // middleware above and user_id is set from req.user.id. The anon
+    // client has no JWT, so an RLS insert policy rejects it.
+    const { data: question, error: insertError } = await supabaseAdmin
       .from('questions')
       .insert({
         user_id: req.user.id,
@@ -367,7 +370,7 @@ router.post('/', auth, async (req, res) => {
         question_id: question.id,
         tag,
       }))
-      const { error: tagError } = await supabase
+      const { error: tagError } = await supabaseAdmin
         .from('question_tags')
         .insert(tagRows)
 
@@ -826,7 +829,9 @@ router.post('/:id/answer', auth, async (req, res) => {
       return res.status(403).json({ message: "You can't answer your own question." })
     }
 
-    const { data: answer, error: insertError } = await supabase
+    // Service-role insert (same reason as POST /: auth is checked here
+    // and user_id comes from req.user.id, not from the anon client).
+    const { data: answer, error: insertError } = await supabaseAdmin
       .from('answers')
       .insert({
         question_id: questionId,
@@ -1027,7 +1032,7 @@ router.post('/:id/report', auth, async (req, res) => {
       return res.status(404).json({ message: 'Question not found.' })
     }
 
-    const { data: report, error } = await supabase
+    const { data: report, error } = await supabaseAdmin
       .from('reports')
       .insert({
         reporter_id: req.user.id,
