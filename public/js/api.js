@@ -72,6 +72,44 @@
     } catch (_) { /* non-fatal */ }
   }
 
+  // ---------- Expired session handling ----------
+  // Auth endpoints that answer 401 for reasons other than a dead session
+  // (wrong password, no cookie yet, bad current password). A 401 from
+  // these must NOT clear the page login state.
+  const AUTH_401_EXEMPT = /^\/auth\/(refresh|session|login|register|logout|signout-all|change-password)(\/|$|\?)/;
+
+  // Clears the page login state after the server rejects the session.
+  // Drops the marker, cached user, leftover SDK keys, then repaints the
+  // header as a guest so the Log In / Sign Up buttons come back.
+  function clearSignedInState() {
+    clearToken();
+    try { localStorage.removeItem('olongnotes_user'); } catch (_) {}
+    clearSupabaseSession();
+    const ON = window.OlongNotes || {};
+    if (typeof ON.applyRole === 'function') {
+      try { ON.applyRole('viewer'); } catch (_) {}
+    } else {
+      try {
+        window.dispatchEvent(new CustomEvent('olongnotes:auth-changed', { detail: { role: 'viewer' } }));
+      } catch (_) {}
+    }
+  }
+
+  // One shared refresh at a time. Refresh tokens rotate, so two parallel
+  // refreshes could make the second one fail and log the user out.
+  let refreshInFlight = null;
+  function refreshCookieSession() {
+    if (!refreshInFlight) {
+      refreshInFlight = apiFetch('/auth/refresh', { method: 'POST', body: null })
+        .then(
+          () => ({ ok: true, rejected: false }),
+          (err) => ({ ok: false, rejected: !!err && err.status === 401 })
+        )
+        .then((result) => { refreshInFlight = null; return result; });
+    }
+    return refreshInFlight;
+  }
+
   // ---------- Error class ----------
   class ApiError extends Error {
     constructor(status, message, raw) {
@@ -83,7 +121,7 @@
   }
 
   // ---------- Core fetch ----------
-  async function apiFetch(path, options = {}) {
+  async function apiFetch(path, options = {}, _retried = false) {
     const { method = 'GET', body = null, auth = false, isForm = false } = options;
 
     const headers = {};
@@ -118,6 +156,19 @@
     }
 
     if (!res.ok) {
+      // A 401 on a normal API call can mean the access token expired.
+      // Try one cookie refresh and repeat the call. Only a real 401 from
+      // the server clears the page login state; a 5xx or network error
+      // during refresh keeps the cached login.
+      if (res.status === 401 && !AUTH_401_EXEMPT.test(path)) {
+        if (!_retried && getToken()) {
+          const r = await refreshCookieSession();
+          if (r.ok) return apiFetch(path, options, true);
+          if (r.rejected) clearSignedInState();
+        } else if (_retried) {
+          clearSignedInState();
+        }
+      }
       const message =
         (data && (data.error || data.message)) ||
         `Request failed (${res.status})`;
