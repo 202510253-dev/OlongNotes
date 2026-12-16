@@ -34,6 +34,15 @@
 
   let _supabase     = null    // Supabase client (created once)
   let _initialising = null    // dedup guard — prevents double init
+  let _verifierStorage = null // SDK storage adapter (see initGoogleAuth)
+
+  // Drops the SDK's in-memory copy of the session. Called after the tokens
+  // are in the HttpOnly cookie, so the page does not keep them in memory.
+  function clearSdkMemory() {
+    if (_verifierStorage && typeof _verifierStorage.clearMemory === 'function') {
+      _verifierStorage.clearMemory()
+    }
+  }
 
   // ---- Helpers ----
 
@@ -61,6 +70,7 @@
       try { localStorage.removeItem(SUPABASE_STORAGE_KEY) } catch (_) {}
     }
     if (_supabase) { try { await _supabase.auth.signOut({ scope: 'local' }) } catch (_) {} }
+    clearSdkMemory()
   }
 
   // script.js paints the header once, at DOMContentLoaded, before this
@@ -237,19 +247,37 @@
         // supabase-js ignores `storage` when persistSession is false and
         // uses a memory store. That lost the PKCE code verifier on the
         // redirect to Google, so the code exchange failed. This adapter
-        // saves ONLY the code verifier in localStorage; the session
-        // itself is never written to the page.
+        // saves ONLY the code verifier in localStorage. Other keys (the
+        // session that getSession() reads back after the code exchange)
+        // stay in a private object in page memory and never go to
+        // localStorage. The memory copy is dropped after the cookie is set.
+        const sdkMemory = {}
         const verifierStorage = {
           getItem(key) {
-            try { return /-code-verifier$/.test(key) ? localStorage.getItem(key) : null } catch (_) { return null }
+            if (/-code-verifier$/.test(key)) {
+              try { return localStorage.getItem(key) } catch (_) { return null }
+            }
+            return Object.prototype.hasOwnProperty.call(sdkMemory, key) ? sdkMemory[key] : null
           },
           setItem(key, value) {
-            try { if (/-code-verifier$/.test(key)) localStorage.setItem(key, value) } catch (_) {}
+            if (/-code-verifier$/.test(key)) {
+              try { localStorage.setItem(key, value) } catch (_) {}
+            } else {
+              sdkMemory[key] = value
+            }
           },
           removeItem(key) {
-            try { if (/-code-verifier$/.test(key)) localStorage.removeItem(key) } catch (_) {}
+            if (/-code-verifier$/.test(key)) {
+              try { localStorage.removeItem(key) } catch (_) {}
+            } else {
+              delete sdkMemory[key]
+            }
+          },
+          clearMemory() {
+            Object.keys(sdkMemory).forEach((key) => { delete sdkMemory[key] })
           },
         }
+        _verifierStorage = verifierStorage
         _supabase = sb.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
           auth: {
             // PKCE: the redirect carries a one-time code, never a token.
@@ -283,6 +311,9 @@
 
           if (session && session.access_token) {
             const stored = await postSession(session.access_token, session.refresh_token)
+            // The tokens are in the HttpOnly cookie now. Drop the SDK's
+            // in-memory session copy so the page does not keep them.
+            clearSdkMemory()
             if (stored) {
               if (typeof ON.setToken === 'function') ON.setToken('cookie')
               const state = await loadProfile(normalizeUser(session.user))
