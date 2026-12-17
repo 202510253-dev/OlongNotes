@@ -98,6 +98,8 @@
     adminId: null,
     busy: new Set(),
     loaded: { dashboard: false, notes: false, reports: false, users: false },
+    dashboardRange: 30,
+    dashboardReqId: 0,
     notes: { status: 'pending', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
     reports: { status: 'pending', targetType: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
     users: { q: '', role: '', status: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
@@ -190,62 +192,444 @@
   // DASHBOARD
   // =====================================================
   const dashEls = {
-    kpis: document.getElementById('dashboardStats'),
-    attention: document.getElementById('needsAttention'),
+    wrapper: document.getElementById('dashboardStats'),
   };
 
+  const DASHBOARD_RANGES = [7, 30, 90];
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  // Static inline SVG icons for the primary KPI cards (aria-hidden in markup).
+  const KPI_ICONS = {
+    users: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c.9-3 3.3-4.6 6-4.6s5.1 1.6 6 4.6"/><circle cx="17" cy="9" r="2.4"/><path d="M15.4 14.6c2 .3 3.5 1.6 4.6 3.7"/></svg>',
+    notes: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h7M9 16h5"/></svg>',
+    qa: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/><path d="M8.5 9.5h7M8.5 12.5h4"/></svg>',
+    views: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+  };
+
+  function toCount(v) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  }
+  function fmtInt(v) { return toCount(v).toLocaleString(); }
+  function fmtPct(part, total) {
+    if (!total) return '0%';
+    return `${Math.round((toCount(part) / total) * 100)}%`;
+  }
+  function parseUtcDate(value) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const d = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
+  function fmtDayLabel(value) {
+    const d = parseUtcDate(value);
+    if (!d) return String(value ?? '');
+    return `${MONTHS_SHORT[d.getUTCMonth()]} ${d.getUTCDate()}`;
+  }
+  function formatAge(iso) {
+    if (!iso) return '';
+    const t = new Date(iso).getTime();
+    if (Number.isNaN(t)) return '';
+    const hours = Math.floor(Math.max(0, Date.now() - t) / 3600000);
+    if (hours < 1) return 'Oldest waiting less than 1 hour';
+    if (hours < 24) return `Oldest waiting ${hours} hour${hours === 1 ? '' : 's'}`;
+    const days = Math.floor(hours / 24);
+    return `Oldest waiting ${days} day${days === 1 ? '' : 's'}`;
+  }
+  function normalizeSeries(raw) {
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((p) => p && parseUtcDate(p.date))
+      .map((p) => ({
+        date: p.date,
+        users: toCount(p.users),
+        notes: toCount(p.notes),
+        questions: toCount(p.questions),
+        answers: toCount(p.answers),
+        reports: toCount(p.reports),
+      }));
+  }
+
   async function loadStats() {
-    if (!dashEls.kpis) return;
+    if (!dashEls.wrapper) return;
+    const reqId = ++state.dashboardReqId;
+    const range = state.dashboardRange;
     if (!state.loaded.dashboard) {
-      dashEls.kpis.innerHTML = '<p class="admin-empty">Loading statistics&hellip;</p>';
+      dashEls.wrapper.innerHTML = '<p class="admin-empty">Loading statistics&hellip;</p>';
     }
+    dashEls.wrapper.setAttribute('aria-busy', 'true');
     try {
-      const s = await api.get('/admin/stats', { auth: true });
-      renderStats(s);
+      const s = await api.get(`/admin/stats?range=${encodeURIComponent(range)}`, { auth: true });
+      if (reqId !== state.dashboardReqId) return;
+      if (s && DASHBOARD_RANGES.includes(Number(s.range))) state.dashboardRange = Number(s.range);
+      renderStats(s || {});
       state.loaded.dashboard = true;
     } catch (err) {
+      if (reqId !== state.dashboardReqId) return;
+      state.loaded.dashboard = false;
       if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
-      dashEls.kpis.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load statistics.'))}</p>`;
+      dashEls.wrapper.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load statistics.'))}</p>`;
+    } finally {
+      if (reqId === state.dashboardReqId) dashEls.wrapper.setAttribute('aria-busy', 'false');
     }
   }
 
-  function renderStats(s) {
-    const users = s.users || {};
-    const notes = s.notes || {};
-    const reports = s.reports || {};
+  // ---- Pure SVG chart builders (no libraries, no inline styles) ----
+  const SERIES_META = [
+    { key: 'users', label: 'Users', value: (p) => p.users },
+    { key: 'notes', label: 'Notes', value: (p) => p.notes },
+    { key: 'qa', label: 'Q&A', value: (p) => p.questions + p.answers },
+    { key: 'reports', label: 'Reports', value: (p) => p.reports },
+  ];
 
-    const cards = [
-      { label: 'Total users', value: users.total },
-      { label: 'Contributors', value: users.contributors, hint: 'limited, verified, admin' },
-      { label: 'Admins', value: users.admins },
-      { label: 'Published notes', value: notes.published },
-      { label: 'Pending notes', value: notes.pending, warn: (notes.pending || 0) > 0 },
-      { label: 'Rejected notes', value: notes.rejected },
-      { label: 'Pending reports', value: reports.pending, warn: (reports.pending || 0) > 0 },
-      { label: 'Questions', value: s.questions },
-      { label: 'Answers', value: s.answers },
-      { label: 'Schools', value: s.schools },
-      { label: 'Subjects', value: s.subjects },
+  function renderActivityChart(series, range) {
+    const totals = {};
+    SERIES_META.forEach((m) => { totals[m.key] = 0; });
+    series.forEach((p) => SERIES_META.forEach((m) => { totals[m.key] += m.value(p); }));
+
+    const legend = `<ul class="admin-legend">${SERIES_META.map((m) => `
+      <li class="admin-legend__item">
+        <span class="admin-legend__swatch admin-legend__swatch--${m.key}" aria-hidden="true"></span>
+        ${esc(m.label)} <strong>${esc(fmtInt(totals[m.key]))}</strong>
+      </li>`).join('')}</ul>`;
+
+    const n = series.length;
+    const max = Math.max(0, ...SERIES_META.flatMap((m) => series.map((p) => m.value(p))));
+    if (!n || max === 0) {
+      return `<p class="admin-chart-empty">No activity in this range.</p>${legend}`;
+    }
+
+    const W = 680, H = 260, left = 46, right = 18, top = 16, bottom = 34;
+    const plotW = W - left - right;
+    const plotH = H - top - bottom;
+    const step = Math.max(1, Math.ceil(max / 4));
+    const yMax = step * 4;
+    const xAt = (i) => (n === 1 ? left + plotW / 2 : left + (i / (n - 1)) * plotW);
+    const yAt = (v) => top + plotH - (v / yMax) * plotH;
+    const r2 = (num) => Math.round(num * 100) / 100;
+
+    let grid = '';
+    for (let t = 0; t <= 4; t++) {
+      const val = t * step;
+      const y = r2(yAt(val));
+      grid += `<line class="admin-chart__grid" x1="${left}" y1="${y}" x2="${W - right}" y2="${y}" />`;
+      grid += `<text class="admin-chart__tick" x="${left - 8}" y="${r2(y + 4)}" text-anchor="end">${esc(fmtInt(val))}</text>`;
+    }
+
+    // At most ~6 date labels, always including the last day.
+    const tickIdx = [];
+    if (n <= 6) {
+      for (let i = 0; i < n; i++) tickIdx.push(i);
+    } else {
+      const stride = Math.ceil((n - 1) / 5);
+      for (let i = 0; i < n; i += stride) tickIdx.push(i);
+      if (tickIdx[tickIdx.length - 1] !== n - 1) tickIdx.push(n - 1);
+    }
+    const xTicks = tickIdx.map((i) => {
+      const x = r2(xAt(i));
+      return `<text class="admin-chart__tick" x="${x}" y="${H - 10}" text-anchor="middle">${esc(fmtDayLabel(series[i].date))}</text>`;
+    }).join('');
+
+    const lines = SERIES_META.map((m) => {
+      const pts = series.map((p, i) => `${r2(xAt(i))},${r2(yAt(m.value(p)))}`).join(' ');
+      return `<polyline class="admin-chart__line admin-chart__line--${m.key}" points="${pts}" />`;
+    }).join('');
+
+    const dots = SERIES_META.map((m) => series.map((p, i) => {
+      const title = `${series[i].date} — Users: ${p.users}, Notes: ${p.notes}, Questions: ${p.questions}, Answers: ${p.answers}, Reports: ${p.reports}`;
+      return `<circle class="admin-chart__dot admin-chart__dot--${m.key}" cx="${r2(xAt(i))}" cy="${r2(yAt(m.value(p)))}" r="2.5"><title>${esc(title)}</title></circle>`;
+    }).join('')).join('');
+
+    const aria = `Daily activity over the last ${range} days (UTC). New users: ${totals.users}. New notes: ${totals.notes}. Q&A posts: ${totals.qa}. Reports: ${totals.reports}.`;
+
+    return `
+      <div class="admin-chart-scroll">
+        <svg class="admin-chart-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(aria)}">
+          ${grid}
+          <line class="admin-chart__axis" x1="${left}" y1="${top + plotH}" x2="${W - right}" y2="${top + plotH}" />
+          ${lines}
+          ${dots}
+          ${xTicks}
+        </svg>
+      </div>${legend}`;
+  }
+
+  function renderStatusDonut(notes) {
+    const slices = [
+      { key: 'published', label: 'Published', count: toCount(notes.published) },
+      { key: 'pending', label: 'Pending', count: toCount(notes.pending) },
+      { key: 'rejected', label: 'Rejected', count: toCount(notes.rejected) },
     ];
+    const total = slices.reduce((sum, sl) => sum + sl.count, 0);
+    const R = 42;
+    const C = 2 * Math.PI * R;
+    let acc = 0;
+    const segs = slices.map((sl) => {
+      if (!total || !sl.count) return '';
+      const len = (sl.count / total) * C;
+      const seg = `<circle class="admin-donut__seg admin-donut__seg--${sl.key}" cx="60" cy="60" r="${R}" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-acc).toFixed(2)}" />`;
+      acc += len;
+      return seg;
+    }).join('');
+    const aria = total
+      ? `Notes by status: ${slices[0].count} published, ${slices[1].count} pending, ${slices[2].count} rejected.`
+      : 'Notes by status: no notes yet.';
+    const legend = slices.map((sl) => `
+      <li class="admin-donut-legend__item">
+        <span class="admin-donut-legend__name"><span class="admin-legend__swatch admin-legend__swatch--${sl.key}" aria-hidden="true"></span>${esc(sl.label)}</span>
+        <span class="admin-donut-legend__value">${esc(fmtInt(sl.count))} · ${esc(fmtPct(sl.count, total))}</span>
+      </li>`).join('');
+    return `
+      <div class="admin-donut-wrap">
+        <svg class="admin-donut" viewBox="0 0 120 120" role="img" aria-label="${esc(aria)}">
+          <circle class="admin-donut__track" cx="60" cy="60" r="${R}" />
+          <g transform="rotate(-90 60 60)">${segs}</g>
+          <text class="admin-donut__total" x="60" y="58" text-anchor="middle">${esc(fmtInt(total))}</text>
+          <text class="admin-donut__caption" x="60" y="74" text-anchor="middle">notes</text>
+        </svg>
+        <ul class="admin-donut-legend">${legend}</ul>
+      </div>`;
+  }
 
-    dashEls.kpis.innerHTML = cards.map((c) => `
-      <div class="admin-kpi${c.warn ? ' admin-kpi--warn' : ''}">
-        <span class="admin-kpi__label">${esc(c.label)}</span>
-        <span class="admin-kpi__value">${esc(c.value ?? 0)}</span>
-        ${c.hint ? `<span class="admin-kpi__hint">${esc(c.hint)}</span>` : ''}
+  function truncateLabel(value, maxChars) {
+    const s = String(value);
+    return s.length > maxChars ? `${s.slice(0, maxChars - 1)}…` : s;
+  }
+
+  function renderBarChart(rows, ariaLabel) {
+    const max = Math.max(0, ...rows.map((r) => r.count));
+    const W = 360, rowH = 34, labelW = 128, valueW = 46;
+    const barX = labelW + 4;
+    const barW = W - barX - valueW - 6;
+    const H = rows.length * rowH + 4;
+    const body = rows.map((r, i) => {
+      const y = i * rowH + 20;
+      const barTop = i * rowH + 9;
+      let w = 0;
+      if (max > 0 && r.count > 0) w = Math.max(3, (r.count / max) * barW);
+      w = Math.max(0, Math.min(barW, Math.round(w * 100) / 100));
+      const title = `${r.label}: ${fmtInt(r.count)}`;
+      const label = truncateLabel(r.label, 17);
+      return `
+        <g>
+          <title>${esc(title)}</title>
+          <text class="admin-bar__label" x="0" y="${y}">${esc(label)}</text>
+          <rect class="admin-bar__track" x="${barX}" y="${barTop}" width="${barW}" height="10" rx="5" />
+          <rect class="admin-bar__fill admin-bar__fill--${r.cls}" x="${barX}" y="${barTop}" width="${w}" height="10" rx="5" />
+          <text class="admin-bar__value" x="${W}" y="${y}" text-anchor="end">${esc(fmtInt(r.count))}</text>
+        </g>`;
+    }).join('');
+    return `<svg class="admin-bars" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(ariaLabel)}">${body}</svg>`;
+  }
+
+  function renderStats(s) {
+    const el = dashEls.wrapper;
+    if (!el) return;
+    const users = s.users || {};
+    const byRole = users.by_role || {};
+    const notes = s.notes || {};
+    const engagement = notes.engagement || {};
+    const reports = s.reports || {};
+    const byTarget = reports.by_target || {};
+    const range = DASHBOARD_RANGES.includes(Number(s.range)) ? Number(s.range) : state.dashboardRange;
+    const series = normalizeSeries(s.series);
+    const newUsers = series.reduce((sum, p) => sum + p.users, 0);
+
+    const notePending = toCount(notes.pending);
+    const reportPending = toCount(reports.pending);
+
+    // ---- Needs attention (always shown) ----
+    let attentionBody;
+    if (notePending === 0 && reportPending === 0) {
+      attentionBody = '<p class="admin-attention__clear">All caught up — no pending notes or reports.</p>';
+    } else {
+      const noteAge = formatAge(notes.oldest_pending_at);
+      const reportAge = formatAge(reports.oldest_pending_at);
+      attentionBody = `
+        <div class="admin-attention__cards">
+          <button type="button" class="admin-attention-card" data-chip-tab="notes" data-chip-status="pending">
+            <span class="admin-attention-card__label">Pending notes</span>
+            <span class="admin-attention-card__count">${esc(fmtInt(notePending))}</span>
+            ${noteAge ? `<span class="admin-attention-card__meta">${esc(noteAge)}</span>` : ''}
+            <span class="admin-attention-card__cta">Review notes</span>
+          </button>
+          <button type="button" class="admin-attention-card" data-chip-tab="reports" data-chip-status="pending">
+            <span class="admin-attention-card__label">Pending reports</span>
+            <span class="admin-attention-card__count">${esc(fmtInt(reportPending))}</span>
+            ${reportAge ? `<span class="admin-attention-card__meta">${esc(reportAge)}</span>` : ''}
+            <span class="admin-attention-card__cta">Review reports</span>
+          </button>
+        </div>`;
+    }
+
+    // ---- Primary KPI strip ----
+    const qaTotal = toCount(s.questions) + toCount(s.answers);
+    const kpis = [
+      { icon: 'users', label: 'Total users', value: users.total, hint: `${fmtInt(newUsers)} new in ${range}d · ${fmtInt(users.contributors)} contributors` },
+      { icon: 'notes', label: 'Published notes', value: notes.published, hint: `${fmtInt(notes.pending)} pending · ${fmtInt(notes.rejected)} rejected` },
+      { icon: 'qa', label: 'Q&A posts', value: qaTotal, hint: `${fmtInt(s.questions)} questions · ${fmtInt(s.answers)} answers` },
+      { icon: 'views', label: 'Note views', value: engagement.views, hint: `${fmtInt(engagement.downloads)} downloads · ${fmtInt(engagement.likes)} likes · ${fmtInt(engagement.bookmarks)} bookmarks` },
+    ];
+    const kpiHtml = kpis.map((k) => `
+      <div class="admin-kpi">
+        <span class="admin-kpi__icon" aria-hidden="true">${KPI_ICONS[k.icon]}</span>
+        <div class="admin-kpi__body">
+          <span class="admin-kpi__label">${esc(k.label)}</span>
+          <span class="admin-kpi__value">${esc(fmtInt(k.value))}</span>
+          <span class="admin-kpi__hint">${esc(k.hint)}</span>
+        </div>
       </div>`).join('');
 
-    if (dashEls.attention) {
-      const chips = [];
-      if ((notes.pending || 0) > 0) {
-        chips.push(`<button type="button" class="admin-chip" data-chip-tab="notes" data-chip-status="pending">${esc(notes.pending)} pending note${notes.pending === 1 ? '' : 's'} need review</button>`);
-      }
-      if ((reports.pending || 0) > 0) {
-        chips.push(`<button type="button" class="admin-chip" data-chip-tab="reports" data-chip-status="pending">${esc(reports.pending)} pending report${reports.pending === 1 ? '' : 's'} need review</button>`);
-      }
-      dashEls.attention.innerHTML = chips.join('');
-      dashEls.attention.hidden = chips.length === 0;
+    const rangeButtons = DASHBOARD_RANGES.map((r) => `
+      <button type="button" class="admin-range__btn" data-dashboard-range="${r}" aria-pressed="${r === range ? 'true' : 'false'}">${r}d</button>`).join('');
+
+    const activityCard = `
+      <article class="admin-card admin-card--span8">
+        <div class="admin-card__head">
+          <div>
+            <h3 class="admin-card__title">Activity trend</h3>
+            <p class="admin-card__sub">New items per day (UTC) · last ${esc(String(range))} days</p>
+          </div>
+          <div class="admin-range" role="group" aria-label="Activity range">${rangeButtons}</div>
+        </div>
+        <div class="admin-card__body">${renderActivityChart(series, range)}</div>
+      </article>`;
+
+    const statusCard = `
+      <article class="admin-card admin-card--span4">
+        <div class="admin-card__head">
+          <div>
+            <h3 class="admin-card__title">Notes by status</h3>
+            <p class="admin-card__sub">Published, pending and rejected notes</p>
+          </div>
+        </div>
+        <div class="admin-card__body">${renderStatusDonut(notes)}</div>
+      </article>`;
+
+    const roleRows = [
+      { label: 'Viewer', count: toCount(byRole.viewer), cls: 'viewer' },
+      { label: 'Limited', count: toCount(byRole.limited), cls: 'limited' },
+      { label: 'Verified', count: toCount(byRole.verified), cls: 'verified' },
+      { label: 'Admin', count: toCount(byRole.admin), cls: 'admin' },
+    ];
+    const roleSum = roleRows.reduce((sum, r) => sum + r.count, 0);
+    const roleBody = roleSum > 0
+      ? renderBarChart(roleRows, `Users by role: ${roleRows.map((r) => `${r.label}: ${r.count}`).join(', ')}.`)
+      : '<p class="admin-chart-empty">No users yet.</p>';
+    const roleCard = `
+      <article class="admin-card admin-card--span4">
+        <div class="admin-card__head">
+          <div>
+            <h3 class="admin-card__title">Users by role</h3>
+            <p class="admin-card__sub">${esc(fmtInt(users.active))} active · ${esc(fmtInt(users.suspended))} suspended</p>
+          </div>
+        </div>
+        <div class="admin-card__body">${roleBody}</div>
+      </article>`;
+
+    const topSubjects = Array.isArray(s.top_subjects) ? s.top_subjects : [];
+    const subjectRows = topSubjects.slice(0, 5).map((row) => ({
+      label: row && typeof row.subject_name === 'string' && row.subject_name ? row.subject_name : 'Unknown subject',
+      count: toCount(row && row.count),
+      cls: 'subject',
+    }));
+    const subjectBody = subjectRows.length
+      ? renderBarChart(subjectRows, `Top subjects by published notes: ${subjectRows.map((r) => `${r.label}: ${r.count}`).join(', ')}.`)
+      : '<p class="admin-chart-empty">No published notes with a subject yet.</p>';
+    const subjectCard = `
+      <article class="admin-card admin-card--span4">
+        <div class="admin-card__head">
+          <div>
+            <h3 class="admin-card__title">Top subjects</h3>
+            <p class="admin-card__sub">${esc(fmtInt(s.subjects))} subjects · ${esc(fmtInt(s.schools))} schools</p>
+          </div>
+        </div>
+        <div class="admin-card__body">${subjectBody}</div>
+      </article>`;
+
+    const reportRows = [
+      { label: 'Note', count: toCount(byTarget.note), cls: 'note' },
+      { label: 'Question', count: toCount(byTarget.question), cls: 'question' },
+      { label: 'Answer', count: toCount(byTarget.answer), cls: 'answer' },
+    ];
+    const reportBody = toCount(reports.all) > 0
+      ? renderBarChart(reportRows, `Reports by target: ${reportRows.map((r) => `${r.label}: ${r.count}`).join(', ')}.`)
+      : '<p class="admin-chart-empty">No reports yet.</p>';
+    const reportCard = `
+      <article class="admin-card admin-card--span4">
+        <div class="admin-card__head">
+          <div>
+            <h3 class="admin-card__title">Reports by target</h3>
+            <p class="admin-card__sub">${esc(fmtInt(reports.pending))} pending · ${esc(fmtInt(reports.resolved))} resolved · ${esc(fmtInt(reports.dismissed))} dismissed</p>
+          </div>
+        </div>
+        <div class="admin-card__body">${reportBody}</div>
+      </article>`;
+
+    const topNotes = Array.isArray(s.top_notes) ? s.top_notes : [];
+    let topNotesBody;
+    if (!topNotes.length) {
+      topNotesBody = '<p class="admin-empty">No published notes yet.</p>';
+    } else {
+      topNotesBody = `
+        <div class="admin-table-wrap">
+          <table class="admin-table admin-table--compact">
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Title</th>
+                <th scope="col">Uploader</th>
+                <th scope="col" class="admin-table__num">Views</th>
+                <th scope="col" class="admin-table__num">Downloads</th>
+                <th scope="col" class="admin-table__num">Likes</th>
+                <th scope="col" class="admin-table__num">Bookmarks</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${topNotes.map((n, i) => {
+                const id = n && n.id != null ? String(n.id) : '';
+                const title = n && typeof n.title === 'string' && n.title ? n.title : 'Untitled note';
+                const uploader = n && typeof n.user_name === 'string' && n.user_name ? n.user_name : 'Unknown';
+                const titleHtml = id
+                  ? `<a class="admin-table__link" href="document-viewer.html?id=${encodeURIComponent(id)}">${esc(title)}</a>`
+                  : `<span class="admin-table__title">${esc(title)}</span>`;
+                return `
+                  <tr>
+                    <td>${i + 1}</td>
+                    <td>${titleHtml}</td>
+                    <td>${esc(uploader)}</td>
+                    <td class="admin-table__num">${esc(fmtInt(n && n.views))}</td>
+                    <td class="admin-table__num">${esc(fmtInt(n && n.downloads))}</td>
+                    <td class="admin-table__num">${esc(fmtInt(n && n.likes))}</td>
+                    <td class="admin-table__num">${esc(fmtInt(n && n.bookmarks))}</td>
+                  </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
     }
+
+    el.innerHTML = `
+      <section class="admin-attention" aria-label="Needs attention">
+        <h2 class="admin-section-title">Needs attention</h2>
+        ${attentionBody}
+      </section>
+      <section class="admin-kpis" aria-label="Key metrics">${kpiHtml}</section>
+      <section class="admin-dash-grid" aria-label="Dashboard analytics">
+        ${activityCard}
+        ${statusCard}
+        ${roleCard}
+        ${subjectCard}
+        ${reportCard}
+        <article class="admin-card admin-card--span12">
+          <div class="admin-card__head">
+            <div>
+              <h3 class="admin-card__title">Top notes</h3>
+              <p class="admin-card__sub">Most viewed published notes</p>
+            </div>
+          </div>
+          <div class="admin-card__body">${topNotesBody}</div>
+        </article>
+      </section>`;
   }
 
   // =====================================================
@@ -262,6 +646,19 @@
     pageInfo: document.getElementById('notesPageInfo'),
   };
 
+  function notesEmptyHtml() {
+    const s = state.notes;
+    if (s.q) {
+      return `<div class="admin-empty"><p>No notes match "${esc(s.q)}".</p><div class="admin-empty__actions"><button type="button" class="btn btn--outline btn--sm" data-empty-note-clear>Clear search</button></div></div>`;
+    }
+    if (s.status === 'pending') {
+      return '<div class="admin-empty"><p>No pending notes. Everything has been reviewed.</p><div class="admin-empty__actions"><button type="button" class="btn btn--outline btn--sm" data-empty-note-filter="published">View published notes</button></div></div>';
+    }
+    if (s.status === 'published') return '<p class="admin-empty">No published notes yet.</p>';
+    if (s.status === 'rejected') return '<p class="admin-empty">No rejected notes.</p>';
+    return '<p class="admin-empty">No notes yet.</p>';
+  }
+
   function renderNotesTable() {
     const s = state.notes;
     if (s.loading && !s.items.length) {
@@ -269,7 +666,7 @@
       return;
     }
     if (!s.items.length) {
-      notesEls.table.innerHTML = '<p class="admin-empty">No notes match this filter.</p>';
+      notesEls.table.innerHTML = notesEmptyHtml();
     } else {
       notesEls.table.innerHTML = `
         <div class="admin-table-wrap">
@@ -443,6 +840,19 @@
       <span class="admin-table__sub">${esc(t.content_preview || '')}</span>`;
   }
 
+  function reportsEmptyHtml() {
+    const s = state.reports;
+    if (s.targetType) {
+      return `<div class="admin-empty"><p>No ${esc(s.status === 'all' ? '' : s.status + ' ')}reports for this target type.</p><div class="admin-empty__actions"><button type="button" class="btn btn--outline btn--sm" data-empty-report-clear-type>Show all types</button></div></div>`;
+    }
+    if (s.status === 'pending') {
+      return '<div class="admin-empty"><p>No pending reports. Nothing is waiting for review.</p><div class="admin-empty__actions"><button type="button" class="btn btn--outline btn--sm" data-empty-report-filter="resolved">View resolved reports</button></div></div>';
+    }
+    if (s.status === 'resolved') return '<p class="admin-empty">No resolved reports yet.</p>';
+    if (s.status === 'dismissed') return '<p class="admin-empty">No dismissed reports.</p>';
+    return '<p class="admin-empty">No reports yet.</p>';
+  }
+
   function renderReportsTable() {
     const s = state.reports;
     if (s.loading && !s.items.length) {
@@ -450,7 +860,7 @@
       return;
     }
     if (!s.items.length) {
-      reportsEls.table.innerHTML = '<p class="admin-empty">No reports match this filter.</p>';
+      reportsEls.table.innerHTML = reportsEmptyHtml();
     } else {
       reportsEls.table.innerHTML = `
         <div class="admin-table-wrap">
@@ -578,6 +988,14 @@
     pageInfo: document.getElementById('usersPageInfo'),
   };
 
+  function usersEmptyHtml() {
+    const s = state.users;
+    if (s.q || s.role || s.status) {
+      return '<div class="admin-empty"><p>No users match these filters.</p><div class="admin-empty__actions"><button type="button" class="btn btn--outline btn--sm" data-empty-user-clear>Clear filters</button></div></div>';
+    }
+    return '<p class="admin-empty">No users yet.</p>';
+  }
+
   function renderUsersTable() {
     const s = state.users;
     if (s.loading && !s.items.length) {
@@ -585,7 +1003,7 @@
       return;
     }
     if (!s.items.length) {
-      usersEls.table.innerHTML = '<p class="admin-empty">No users match this filter.</p>';
+      usersEls.table.innerHTML = usersEmptyHtml();
     } else {
       usersEls.table.innerHTML = `
         <div class="admin-table-wrap">
@@ -751,13 +1169,27 @@
       btn.addEventListener('click', () => setTab(btn.getAttribute('data-tab'), true));
     });
 
-    // Dashboard: needs-attention chips
-    dashEls.attention && dashEls.attention.addEventListener('click', (e) => {
+    // Dashboard: range switch + needs-attention cards. Delegated once on the
+    // persistent wrapper (its inner HTML is replaced on every stats render).
+    dashEls.wrapper && dashEls.wrapper.addEventListener('click', (e) => {
+      const rangeBtn = e.target.closest('[data-dashboard-range]');
+      if (rangeBtn) {
+        const next = Number(rangeBtn.getAttribute('data-dashboard-range'));
+        if (!DASHBOARD_RANGES.includes(next) || next === state.dashboardRange) return;
+        state.dashboardRange = next;
+        dashEls.wrapper.querySelectorAll('[data-dashboard-range]').forEach((b) => {
+          b.setAttribute('aria-pressed', b === rangeBtn ? 'true' : 'false');
+        });
+        loadStats();
+        return;
+      }
       const chip = e.target.closest('[data-chip-tab]');
       if (!chip) return;
       const tab = chip.getAttribute('data-chip-tab');
       const status = chip.getAttribute('data-chip-status') || 'pending';
       if (tab === 'notes') {
+        state.notes.q = '';
+        if (notesEls.search) notesEls.search.value = '';
         state.notes.status = status;
         if (notesEls.filterCards) {
           notesEls.filterCards.querySelectorAll('[data-note-status-filter]').forEach((b) => {
@@ -765,6 +1197,8 @@
           });
         }
       } else if (tab === 'reports') {
+        state.reports.targetType = '';
+        if (reportsEls.type) reportsEls.type.value = '';
         state.reports.status = status;
         if (reportsEls.filterCards) {
           reportsEls.filterCards.querySelectorAll('[data-report-status-filter]').forEach((b) => {
@@ -798,6 +1232,19 @@
       loadNotes(false);
     });
     notesEls.table && notesEls.table.addEventListener('click', (e) => {
+      const emptyFilter = e.target.closest('[data-empty-note-filter]');
+      if (emptyFilter) {
+        state.notes.q = '';
+        if (notesEls.search) notesEls.search.value = '';
+        setNoteFilter(emptyFilter.getAttribute('data-empty-note-filter'));
+        return;
+      }
+      if (e.target.closest('[data-empty-note-clear]')) {
+        state.notes.q = '';
+        if (notesEls.search) notesEls.search.value = '';
+        loadNotes(true);
+        return;
+      }
       const statusBtn = e.target.closest('[data-note-action]');
       if (statusBtn) {
         noteAction(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-note-action'), statusBtn);
@@ -826,6 +1273,17 @@
       loadReports(false);
     });
     reportsEls.table && reportsEls.table.addEventListener('click', (e) => {
+      const emptyFilter = e.target.closest('[data-empty-report-filter]');
+      if (emptyFilter) {
+        setReportFilter(emptyFilter.getAttribute('data-empty-report-filter'));
+        return;
+      }
+      if (e.target.closest('[data-empty-report-clear-type]')) {
+        state.reports.targetType = '';
+        if (reportsEls.type) reportsEls.type.value = '';
+        loadReports(true);
+        return;
+      }
       const btn = e.target.closest('[data-report-action]');
       if (btn) reportAction(btn.getAttribute('data-id'), btn.getAttribute('data-report-action'), btn);
     });
@@ -855,6 +1313,16 @@
       loadUsers(false);
     });
     usersEls.table && usersEls.table.addEventListener('click', (e) => {
+      if (e.target.closest('[data-empty-user-clear]')) {
+        state.users.q = '';
+        state.users.role = '';
+        state.users.status = '';
+        if (usersEls.search) usersEls.search.value = '';
+        if (usersEls.role) usersEls.role.value = '';
+        if (usersEls.status) usersEls.status.value = '';
+        loadUsers(true);
+        return;
+      }
       const statusBtn = e.target.closest('[data-user-status-action]');
       if (statusBtn) {
         changeUserStatus(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-user-status-action'), statusBtn);

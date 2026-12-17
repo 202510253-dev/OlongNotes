@@ -141,45 +141,286 @@ async function deleteNoteChildren(noteId, logLabel) {
 }
 
 // ---------- GET /api/admin/stats ----------
+// Optional ?range=7|30|90 (default 30). Returns the Phase 5 global counts
+// unchanged plus the analytics block for the dashboard: UTC daily series,
+// engagement sums, report targets, top subjects and top notes.
+// Aggregation happens in Node over paginated reads (1000-row pages). If data
+// volume grows, move it to a Postgres RPC (see handoff, open gaps).
+const STATS_RANGES = ['7', '30', '90']
+const STATS_PAGE_SIZE = 1000
+const STATS_ROW_CAP = 100000 // per table; hitting it fails the request (500)
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function numOrZero(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+function embeddedValue(embed, key) {
+  const row = Array.isArray(embed) ? embed[0] : embed
+  const value = row && row[key]
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
+// Reads created_at values at/after startIso in 1,000-row pages. Throws on a
+// query error or when the safety cap is reached so the route returns 500
+// instead of a silently truncated series.
+async function fetchCreatedSince(table, startIso) {
+  const rows = []
+  let from = 0
+  for (;;) {
+    const { data, error } = await supabaseAdmin
+      .from(table)
+      .select('created_at')
+      .gte('created_at', startIso)
+      .order('created_at', { ascending: true })
+      .range(from, from + STATS_PAGE_SIZE - 1)
+    if (error) {
+      console.error(`[admin] stats series (${table}) failed:`, error)
+      throw error
+    }
+    const page = Array.isArray(data) ? data : []
+    for (const row of page) rows.push(row)
+    if (page.length < STATS_PAGE_SIZE) return rows
+    if (rows.length >= STATS_ROW_CAP) {
+      console.error(`[admin] stats series (${table}) hit the ${STATS_ROW_CAP}-row cap`)
+      throw new Error(`Stats series row cap reached for ${table}`)
+    }
+    from += STATS_PAGE_SIZE
+  }
+}
+
+// Reads published-note metric columns + subject label in 1,000-row pages.
+async function fetchPublishedNoteMetrics() {
+  const rows = []
+  let from = 0
+  for (;;) {
+    const { data, error } = await supabaseAdmin
+      .from('notes')
+      .select('subject_id, view_count, download_count, likes_count, bookmarks_count, subjects ( subject_name )')
+      .eq('status', 'published')
+      .order('id', { ascending: true })
+      .range(from, from + STATS_PAGE_SIZE - 1)
+    if (error) {
+      console.error('[admin] stats published notes failed:', error)
+      throw error
+    }
+    const page = Array.isArray(data) ? data : []
+    for (const row of page) rows.push(row)
+    if (page.length < STATS_PAGE_SIZE) return rows
+    if (rows.length >= STATS_ROW_CAP) {
+      console.error(`[admin] stats published notes hit the ${STATS_ROW_CAP}-row cap`)
+      throw new Error('Stats published notes row cap reached')
+    }
+    from += STATS_PAGE_SIZE
+  }
+}
+
+async function oldestPendingAt(table) {
+  const { data, error } = await supabaseAdmin
+    .from(table)
+    .select('created_at')
+    .eq('status', 'pending')
+    .order('created_at', { ascending: true })
+    .limit(1)
+  if (error) {
+    console.error(`[admin] stats oldest pending (${table}) failed:`, error)
+    throw error
+  }
+  const row = Array.isArray(data) ? data[0] : null
+  return row && typeof row.created_at === 'string' ? row.created_at : null
+}
+
 router.get('/stats', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+  res.setHeader('Pragma', 'no-cache')
+
+  const rawRange = req.query.range
+  let range = 30
+  if (rawRange !== undefined) {
+    if (typeof rawRange !== 'string' || !STATS_RANGES.includes(rawRange)) {
+      return res.status(400).json({ message: 'Invalid range. Must be one of: 7, 30, 90.' })
+    }
+    range = Number(rawRange)
+  }
+
   try {
+    const now = new Date()
+    const todayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+    const startMs = todayStart - (range - 1) * DAY_MS
+    const startIso = new Date(startMs).toISOString()
+
     const [
       usersTotal,
       usersAdmins,
       usersContributors,
+      usersActive,
+      usersSuspended,
+      roleViewer,
+      roleLimited,
+      roleVerified,
+      roleAdmin,
       notesPublished,
       notesPending,
       notesRejected,
       questions,
       answers,
       reportsPending,
+      reportsResolved,
+      reportsDismissed,
+      reportsByNote,
+      reportsByQuestion,
+      reportsByAnswer,
       schools,
       subjects,
+      notesOldestPending,
+      reportsOldestPending,
+      publishedNotes,
+      usersRows,
+      notesRows,
+      questionsRows,
+      answersRows,
+      reportsRows,
+      topNoteRows,
     ] = await Promise.all([
       countRows('users'),
       countRows('users', (q) => q.eq('role', 'admin')),
       countRows('users', (q) => q.in('role', CONTRIBUTOR_ROLES)),
+      countRows('users', (q) => q.eq('account_status', 'active')),
+      countRows('users', (q) => q.eq('account_status', 'suspended')),
+      countRows('users', (q) => q.eq('role', 'viewer')),
+      countRows('users', (q) => q.eq('role', 'limited')),
+      countRows('users', (q) => q.eq('role', 'verified')),
+      countRows('users', (q) => q.eq('role', 'admin')),
       countRows('notes', (q) => q.eq('status', 'published')),
       countRows('notes', (q) => q.eq('status', 'pending')),
       countRows('notes', (q) => q.eq('status', 'rejected')),
       countRows('questions'),
       countRows('answers'),
       countRows('reports', (q) => q.eq('status', 'pending')),
+      countRows('reports', (q) => q.eq('status', 'resolved')),
+      countRows('reports', (q) => q.eq('status', 'dismissed')),
+      countRows('reports', (q) => q.eq('target_type', 'note')),
+      countRows('reports', (q) => q.eq('target_type', 'question')),
+      countRows('reports', (q) => q.eq('target_type', 'answer')),
       countRows('schools'),
       countRows('subjects'),
+      oldestPendingAt('notes'),
+      oldestPendingAt('reports'),
+      fetchPublishedNoteMetrics(),
+      fetchCreatedSince('users', startIso),
+      fetchCreatedSince('notes', startIso),
+      fetchCreatedSince('questions', startIso),
+      fetchCreatedSince('answers', startIso),
+      fetchCreatedSince('reports', startIso),
+      supabaseAdmin
+        .from('notes')
+        .select('id, title, view_count, download_count, likes_count, bookmarks_count, users ( user_name )')
+        .eq('status', 'published')
+        .order('view_count', { ascending: false })
+        .order('download_count', { ascending: false })
+        .order('id', { ascending: false })
+        .limit(5)
+        .then(({ data, error }) => {
+          if (error) {
+            console.error('[admin] stats top notes failed:', error)
+            throw error
+          }
+          return Array.isArray(data) ? data : []
+        }),
     ])
 
-    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
-    res.setHeader('Pragma', 'no-cache')
+    // ---- UTC daily series (zero-filled, oldest -> newest) ----
+    const buckets = new Map()
+    for (let i = 0; i < range; i++) {
+      const key = new Date(startMs + i * DAY_MS).toISOString().slice(0, 10)
+      buckets.set(key, { date: key, users: 0, notes: 0, questions: 0, answers: 0, reports: 0 })
+    }
+    const addToSeries = (rows, key) => {
+      for (const row of rows) {
+        if (!row || typeof row.created_at !== 'string') continue
+        const d = new Date(row.created_at)
+        if (Number.isNaN(d.getTime())) continue
+        const bucket = buckets.get(d.toISOString().slice(0, 10))
+        if (bucket) bucket[key] += 1
+      }
+    }
+    addToSeries(usersRows, 'users')
+    addToSeries(notesRows, 'notes')
+    addToSeries(questionsRows, 'questions')
+    addToSeries(answersRows, 'answers')
+    addToSeries(reportsRows, 'reports')
+    const series = Array.from(buckets.values())
+
+    // ---- Engagement sums + subject aggregation over published notes ----
+    const engagement = { views: 0, downloads: 0, likes: 0, bookmarks: 0 }
+    const subjectCounts = new Map()
+    for (const row of publishedNotes) {
+      engagement.views += numOrZero(row.view_count)
+      engagement.downloads += numOrZero(row.download_count)
+      engagement.likes += numOrZero(row.likes_count)
+      engagement.bookmarks += numOrZero(row.bookmarks_count)
+      if (row.subject_id === null || row.subject_id === undefined) continue
+      const key = String(row.subject_id)
+      const existing = subjectCounts.get(key)
+      if (existing) {
+        existing.count += 1
+      } else {
+        subjectCounts.set(key, {
+          subject_id: row.subject_id,
+          subject_name: embeddedValue(row.subjects, 'subject_name') || 'Unknown subject',
+          count: 1,
+        })
+      }
+    }
+    const topSubjects = Array.from(subjectCounts.values())
+      .sort((a, b) => (b.count - a.count) || a.subject_name.localeCompare(b.subject_name))
+      .slice(0, 5)
+
+    const topNotes = topNoteRows.map((n) => ({
+      id: n.id,
+      title: typeof n.title === 'string' && n.title ? n.title : 'Untitled note',
+      user_name: embeddedValue(n.users, 'user_name') || 'Unknown',
+      views: numOrZero(n.view_count),
+      downloads: numOrZero(n.download_count),
+      likes: numOrZero(n.likes_count),
+      bookmarks: numOrZero(n.bookmarks_count),
+    }))
 
     return res.status(200).json({
-      users: { total: usersTotal, admins: usersAdmins, contributors: usersContributors },
-      notes: { published: notesPublished, pending: notesPending, rejected: notesRejected },
+      range,
+      generated_at: new Date().toISOString(),
+      users: {
+        total: usersTotal,
+        admins: usersAdmins,
+        contributors: usersContributors,
+        active: usersActive,
+        suspended: usersSuspended,
+        by_role: { viewer: roleViewer, limited: roleLimited, verified: roleVerified, admin: roleAdmin },
+      },
+      notes: {
+        published: notesPublished,
+        pending: notesPending,
+        rejected: notesRejected,
+        all: notesPublished + notesPending + notesRejected,
+        oldest_pending_at: notesOldestPending,
+        engagement,
+      },
       questions,
       answers,
-      reports: { pending: reportsPending },
+      reports: {
+        pending: reportsPending,
+        resolved: reportsResolved,
+        dismissed: reportsDismissed,
+        all: reportsPending + reportsResolved + reportsDismissed,
+        oldest_pending_at: reportsOldestPending,
+        by_target: { note: reportsByNote, question: reportsByQuestion, answer: reportsByAnswer },
+      },
       schools,
       subjects,
+      series,
+      top_subjects: topSubjects,
+      top_notes: topNotes,
     })
   } catch (err) {
     console.error('[admin] GET /stats error:', err)
