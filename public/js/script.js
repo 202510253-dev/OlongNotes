@@ -344,6 +344,27 @@ function roleAllowedForUpload() {
   return u && ['limited', 'verified', 'admin'].includes(u.role);
 }
 
+// Admin nav link — one shared source of truth for every page that
+// loads script.js. The link is created by JS (so it does not exist in
+// static HTML) and stays hidden unless the signed-in user's role is
+// 'admin'. Added to the navbar links and the side-drawer nav.
+function syncAdminLinks(isAdmin) {
+  document.querySelectorAll('.navbar__links, .side-drawer__nav').forEach((nav) => {
+    let link = nav.querySelector('.admin-only-link');
+    if (!link) {
+      link = document.createElement('a');
+      link.href = 'admin.html';
+      link.textContent = 'Admin';
+      link.className = nav.classList.contains('side-drawer__nav')
+        ? 'side-drawer__link admin-only-link'
+        : 'admin-only-link';
+      link.hidden = true;
+      nav.appendChild(link);
+    }
+    link.hidden = !isAdmin;
+  });
+}
+
 /* =======================================================
    APPLY ROLE
    The one function that knows what each perspective looks
@@ -363,6 +384,8 @@ function applyRole(role) {
 
   const isUser = role === 'user';
   const user = currentDisplayUser();
+  const storedUser = readStoredUser();
+  syncAdminLinks(Boolean(isUser && storedUser && storedUser.role === 'admin'));
 
   // Modern navbar (index.html): guest actions group + profile chip.
   const navGuestActions = document.getElementById('navGuestActions');

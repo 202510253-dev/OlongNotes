@@ -1,19 +1,323 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Test</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin - OlongNotes</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="stylesheet" href="css/motion.css" />
+  <link rel="stylesheet" href="css/admin.css" />
   <link rel="icon" type="image/png" sizes="128x128" href="img/favicon.png" />
   <link rel="apple-touch-icon" href="img/favicon.png" />
   <link rel="shortcut icon" href="/favicon.ico" />
 </head>
+<body data-page="admin">
 
-<body>
-    <h1>Server Active</h1>
-    <p>Testing the Server</p>
+  <!-- ===================== SIDE DRAWER MENU ===================== -->
+  <div class="side-drawer" id="sideDrawer" aria-hidden="true">
+    <div class="side-drawer__backdrop" id="sideDrawerBackdrop"></div>
+
+    <nav class="side-drawer__panel" role="dialog" aria-modal="true" aria-label="Site menu">
+      <div class="side-drawer__head">
+        <a href="index.html" class="side-drawer__brand">
+          <img class="site-logo" src="img/olongnotes.png" alt="" />
+          <span class="side-drawer__brand-title">OlongNotes</span>
+        </a>
+        <button class="side-drawer__close" id="sideDrawerClose" type="button" aria-label="Close menu">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
+        </button>
+      </div>
+
+      <div class="side-drawer__nav">
+        <a class="side-drawer__link" href="index.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 11.5 12 4l8 7.5"/><path d="M6 10v9.5a1 1 0 0 0 1 1h3.5v-6h3v6H17a1 1 0 0 0 1-1V10"/></svg>
+          Home
+        </a>
+        <a class="side-drawer__link" href="community.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          Q&amp;A
+        </a>
+        <a class="side-drawer__link" href="schools.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 10 12 5 2 10l10 5 10-5Z"/><path d="M6 12.5V17c0 1.7 2.7 3 6 3s6-1.3 6-3v-4.5"/></svg>
+          Schools
+        </a>
+        <a class="side-drawer__link" href="subjects.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"/></svg>
+          Subjects
+        </a>
+        <a class="side-drawer__link" href="contributors.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.5" cy="8" r="3"/><path d="M2.5 19c1-3 3.3-4.6 6-4.6s5 1.6 6 4.6"/><circle cx="17" cy="9" r="2.4"/><path d="M15.3 14.6c2.1.3 3.7 1.7 4.4 3.9"/></svg>
+          Top Contributors
+        </a>
+        <a class="side-drawer__link" data-requires-auth href="recent-activities.html">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+          Recent Activities
+        </a>
+      </div>
+
+      <div class="side-drawer__theme">
+        <span class="side-drawer__theme-label">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>
+          Dark Mode
+        </span>
+        <button class="theme-toggle" id="themeToggle" type="button" aria-label="Toggle theme" aria-pressed="false">
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <span class="theme-toggle__track"><span class="theme-toggle__thumb"></span></span>
+          <svg class="icon-moon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>
+        </button>
+      </div>
+
+      <div class="side-drawer__foot">© 2026 OlongNotes</div>
+    </nav>
+  </div>
+
+  <!-- ===================== NAVIGATION BAR ===================== -->
+  <header class="navbar" id="navbar">
+    <div class="navbar__inner container">
+      <button class="navbar__burger" id="navBurger" type="button" aria-label="Open menu" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+
+      <a href="index.html" class="navbar__brand">
+        <span class="navbar__logo" aria-hidden="true">
+          <img class="site-logo" src="img/olongnotes.png" alt="OlongNotes logo" />
+        </span>
+        <span class="navbar__title-group">
+          <span class="navbar__title">OlongNotes</span>
+          <span class="navbar__tagline">Knowledge shared, Future shared</span>
+        </span>
+      </a>
+
+      <nav class="navbar__links" id="navLinks" aria-label="Primary">
+        <a href="community.html">Q&amp;A</a>
+        <a href="schools.html">Schools</a>
+        <a href="subjects.html">Subjects</a>
+        <a href="index.html#about">About</a>
+      </nav>
+
+      <div class="navbar__search">
+        <label class="navbar__search-field">
+          <span class="sr-only">Search notes, schools, and subjects</span>
+          <input type="search" placeholder="Search" aria-label="Search notes, schools, subjects" />
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </label>
+      </div>
+
+      <div class="navbar__actions">
+        <button class="btn btn--outline btn--sm" type="button" id="navLoginBtn">Log In</button>
+        <button class="btn btn--primary btn--sm" type="button" id="navSignupBtn">Sign Up</button>
+
+        <button class="profile-icon" type="button" aria-label="Profile">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20c1.6-3.6 5-5.5 7.5-5.5s5.9 1.9 7.5 5.5"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="siteMain">
+
+    <!-- ===================== HERO ===================== -->
+    <section class="admin-hero">
+      <div class="container admin-hero__inner">
+        <div>
+          <span class="admin-hero__eyebrow">Moderation</span>
+          <h1 class="admin-hero__title">Admin Dashboard</h1>
+          <p class="admin-hero__lede">Review notes, handle reports, and manage user roles and account status.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="admin-content">
+      <div class="container">
+
+        <!-- Gate: shown until the user is confirmed as admin -->
+        <div class="admin-gate" id="adminGate">
+          <p class="admin-gate__title" id="adminGateTitle">Checking your access&hellip;</p>
+          <p class="admin-gate__text" id="adminGateText"></p>
+          <div class="admin-gate__actions" id="adminGateActions" hidden></div>
+        </div>
+
+        <!-- Dashboard: shown only for admins -->
+        <div id="adminApp" hidden>
+
+          <div class="admin-flash" id="adminFlash" role="status" aria-live="polite" hidden></div>
+
+          <!-- Tabs -->
+          <div class="admin-tabs" role="tablist" aria-label="Admin sections">
+            <button class="admin-tab is-active" type="button" role="tab" aria-selected="true" data-tab="dashboard">Dashboard</button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="notes">Notes</button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="reports">Reports</button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="users">Users</button>
+          </div>
+
+          <!-- ========== DASHBOARD PANEL ========== -->
+          <section class="admin-panel" id="panel-dashboard" role="tabpanel" aria-label="Dashboard">
+            <div class="admin-attention" id="needsAttention" hidden></div>
+            <div class="admin-kpis" id="dashboardStats">
+              <p class="admin-empty">Loading statistics&hellip;</p>
+            </div>
+          </section>
+
+          <!-- ========== NOTES PANEL ========== -->
+          <section class="admin-panel" id="panel-notes" role="tabpanel" aria-label="Notes" hidden>
+            <div class="admin-filter-cards" id="noteFilterCards" role="group" aria-label="Filter notes by status">
+              <button type="button" class="admin-filter-card is-active" data-note-status-filter="pending">
+                <span class="admin-filter-card__label">Pending</span>
+                <span class="admin-filter-card__count" data-note-count="pending">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-note-status-filter="published">
+                <span class="admin-filter-card__label">Published</span>
+                <span class="admin-filter-card__count" data-note-count="published">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-note-status-filter="rejected">
+                <span class="admin-filter-card__label">Rejected</span>
+                <span class="admin-filter-card__count" data-note-count="rejected">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-note-status-filter="all">
+                <span class="admin-filter-card__label">All</span>
+                <span class="admin-filter-card__count" data-note-count="all">&mdash;</span>
+              </button>
+            </div>
+
+            <div class="admin-filters">
+              <label class="admin-field admin-field--grow">
+                <span class="admin-field__label">Search title</span>
+                <input type="search" id="noteSearch" maxlength="50" placeholder="Search note titles" />
+              </label>
+              <button class="btn btn--primary btn--sm" type="button" id="noteSearchBtn">Search</button>
+            </div>
+
+            <div id="notesTable"></div>
+            <div class="admin-pager" id="notesPager" hidden>
+              <button class="btn btn--outline btn--sm" type="button" id="notesPrev">Prev</button>
+              <span class="admin-pager__info" id="notesPageInfo"></span>
+              <button class="btn btn--outline btn--sm" type="button" id="notesNext">Next</button>
+            </div>
+          </section>
+
+          <!-- ========== REPORTS PANEL ========== -->
+          <section class="admin-panel" id="panel-reports" role="tabpanel" aria-label="Reports" hidden>
+            <div class="admin-filter-cards" id="reportFilterCards" role="group" aria-label="Filter reports by status">
+              <button type="button" class="admin-filter-card is-active" data-report-status-filter="pending">
+                <span class="admin-filter-card__label">Pending</span>
+                <span class="admin-filter-card__count" data-report-count="pending">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-report-status-filter="resolved">
+                <span class="admin-filter-card__label">Resolved</span>
+                <span class="admin-filter-card__count" data-report-count="resolved">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-report-status-filter="dismissed">
+                <span class="admin-filter-card__label">Dismissed</span>
+                <span class="admin-filter-card__count" data-report-count="dismissed">&mdash;</span>
+              </button>
+              <button type="button" class="admin-filter-card" data-report-status-filter="all">
+                <span class="admin-filter-card__label">All</span>
+                <span class="admin-filter-card__count" data-report-count="all">&mdash;</span>
+              </button>
+            </div>
+
+            <div class="admin-filters">
+              <label class="admin-field">
+                <span class="admin-field__label">Target type</span>
+                <select id="reportType">
+                  <option value="" selected>All types</option>
+                  <option value="note">Note</option>
+                  <option value="question">Question</option>
+                  <option value="answer">Answer</option>
+                </select>
+              </label>
+            </div>
+
+            <div id="reportsTable"></div>
+            <div class="admin-pager" id="reportsPager" hidden>
+              <button class="btn btn--outline btn--sm" type="button" id="reportsPrev">Prev</button>
+              <span class="admin-pager__info" id="reportsPageInfo"></span>
+              <button class="btn btn--outline btn--sm" type="button" id="reportsNext">Next</button>
+            </div>
+          </section>
+
+          <!-- ========== USERS PANEL ========== -->
+          <section class="admin-panel" id="panel-users" role="tabpanel" aria-label="Users" hidden>
+            <div class="admin-count-cards" id="userCountCards" aria-label="User counts">
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Viewers</span>
+                <span class="admin-count-card__value" data-user-role-count="viewer">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Limited</span>
+                <span class="admin-count-card__value" data-user-role-count="limited">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Verified</span>
+                <span class="admin-count-card__value" data-user-role-count="verified">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Admins</span>
+                <span class="admin-count-card__value" data-user-role-count="admin">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Active</span>
+                <span class="admin-count-card__value" data-user-status-count="active">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Suspended</span>
+                <span class="admin-count-card__value" data-user-status-count="suspended">&mdash;</span>
+              </div>
+            </div>
+
+            <div class="admin-filters">
+              <label class="admin-field admin-field--grow">
+                <span class="admin-field__label">Search username or email</span>
+                <input type="search" id="userSearch" maxlength="50" placeholder="Search users" />
+              </label>
+              <label class="admin-field">
+                <span class="admin-field__label">Role</span>
+                <select id="userRole">
+                  <option value="" selected>All roles</option>
+                  <option value="viewer">Viewer</option>
+                  <option value="limited">Limited</option>
+                  <option value="verified">Verified</option>
+                  <option value="admin">Admin</option>
+                </select>
+              </label>
+              <label class="admin-field">
+                <span class="admin-field__label">Status</span>
+                <select id="userStatus">
+                  <option value="" selected>All statuses</option>
+                  <option value="active">Active</option>
+                  <option value="suspended">Suspended</option>
+                </select>
+              </label>
+              <button class="btn btn--primary btn--sm" type="button" id="userSearchBtn">Search</button>
+            </div>
+
+            <div id="usersTable"></div>
+            <div class="admin-pager" id="usersPager" hidden>
+              <button class="btn btn--outline btn--sm" type="button" id="usersPrev">Prev</button>
+              <span class="admin-pager__info" id="usersPageInfo"></span>
+              <button class="btn btn--outline btn--sm" type="button" id="usersNext">Next</button>
+            </div>
+          </section>
+
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ===================== FOOTER ===================== -->
+  <footer class="site-footer">
+    <div class="container site-footer__inner">
+      <p>© 2026 OlongNotes</p>
+    </div>
+  </footer>
+
+  <!-- ===================== SCRIPTS ===================== -->
+  <script src="js/api.js"></script>
+  <script src="js/auth-drawer.js"></script>
+  <script src="js/script.js"></script>
+  <script src="js/admin.js"></script>
 </body>
-
 </html>

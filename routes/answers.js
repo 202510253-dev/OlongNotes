@@ -13,7 +13,7 @@
 
 const express = require('express')
 const router = express.Router()
-const { supabase } = require('../supabase')
+const { supabase, supabaseAdmin } = require('../supabase')
 const auth = require('../middleware/auth')
 const { writeActivity } = require('./activities')
 const { toggleQuestionInteraction } = require('./questions')
@@ -76,7 +76,7 @@ router.post('/:id/report', auth, async (req, res) => {
       return res.status(404).json({ message: 'Answer not found.' })
     }
 
-    const { data: report, error } = await supabase
+    const { data: report, error } = await supabaseAdmin
       .from('reports')
       .insert({
         reporter_id: req.user.id,

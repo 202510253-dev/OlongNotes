@@ -231,10 +231,11 @@ router.post('/', auth, (req, res, next) => {
   // uploads still get a group_id (harmless) so the schema stays uniform.
   const groupId = randomUUID()
 
-  try {
-    const createdNotes = []
-    const uploadedPaths = []
+  // Declared outside try so the catch cleanup can still reach them.
+  const createdNotes = []
+  const uploadedPaths = []
 
+  try {
     // Upload each file to Supabase Storage and insert a note row per file.
     // If anything fails partway, we clean up the files already uploaded
     // and the DB rows already inserted so no orphans remain.
@@ -243,7 +244,9 @@ router.post('/', auth, (req, res, next) => {
       const fileName = `${randomUUID()}.${fileExt}`
       const filePath = `notes/${fileName}`
 
-      const { error: storageError } = await supabase.storage
+      // Auth'd backend writes use the service-role client: the anon
+      // client carries no user JWT, so storage RLS rejects the upload.
+      const { error: storageError } = await supabaseAdmin.storage
         .from('olongnotes')
         .upload(filePath, file.buffer, {
           contentType: file.mimetype,
@@ -264,12 +267,12 @@ router.post('/', auth, (req, res, next) => {
       }
       uploadedPaths.push(filePath)
 
-      const { data: urlData } = supabase.storage
+      const { data: urlData } = supabaseAdmin.storage
         .from('olongnotes')
         .getPublicUrl(filePath)
       const fileUrl = urlData.publicUrl
 
-      const { data: note, error: dbError } = await supabase
+      const { data: note, error: dbError } = await supabaseAdmin
         .from('notes')
         .insert({
           title,
@@ -318,7 +321,7 @@ router.post('/', auth, (req, res, next) => {
     console.error('Upload error:', err)
     // Attempt cleanup of any files already uploaded to storage.
     if (uploadedPaths.length) {
-      await supabase.storage.from('olongnotes').remove(uploadedPaths).catch(() => {})
+      await supabaseAdmin.storage.from('olongnotes').remove(uploadedPaths).catch(() => {})
     }
     return res.status(500).json({ message: err.message || 'Server error. Please try again.' })
   }
@@ -708,87 +711,6 @@ router.delete('/:id', auth, async (req, res) => {
   }
 })
 
-/* ---------------------------------------------------------
-   ADMIN: Backfill Content-Disposition: inline on every existing
-   storage object. Files uploaded before the contentDisposition
-   fix defaulted to "attachment", which causes the document-viewer
-   iframe to trigger an auto-download instead of rendering the
-   PDF/PPT/image inline. This endpoint re-uploads each file with
-   the new metadata so existing notes get the same behavior as
-   new uploads. Idempotent — safe to re-run.
-
-   Defined BEFORE the /:id/* dynamic routes so Express matches
-   '/admin/backfill-inline' against this handler instead of
-   treating 'admin' as :id.
-
-   POST /api/notes/admin/backfill-inline
-   Body: { dryRun?: boolean }  - default true (no writes)
-   Auth: requires an admin role (gated by middleware below)
---------------------------------------------------------- */
-router.post('/admin/backfill-inline', auth, async (req, res) => {
-  if (!req.user || req.user.role !== 'admin') {
-    return res.status(403).json({ message: 'Admin only.' })
-  }
-  const dryRun = req.body && req.body.dryRun !== false
-
-  // Fetch every published note's file URL.
-  const { data: notes, error } = await supabaseAdmin
-    .from('notes')
-    .select('id, file_url, file_type')
-    .eq('status', 'published')
-  if (error) {
-    return res.status(500).json({ message: 'Failed to list notes.', error: error.message })
-  }
-
-  const results = []
-  for (const note of notes || []) {
-    const path = parseStoragePath(note.file_url)
-    if (!path) {
-      results.push({ id: note.id, status: 'skipped', reason: 'no-storage-path' })
-      continue
-    }
-    if (dryRun) {
-      results.push({ id: note.id, path, status: 'would-update' })
-      continue
-    }
-    // Use supabaseAdmin (service role) to update the existing file
-    // with Content-Disposition: inline. The update() call replaces
-    // the file buffer but we read it first to avoid zero-byte
-    // overwrite. The simplest no-data-loss path: download the
-    // current file, then re-upload with the new metadata.
-    const { data: blob, error: dlErr } = await supabaseAdmin.storage
-      .from('olongnotes')
-      .download(path)
-    if (dlErr || !blob) {
-      results.push({ id: note.id, path, status: 'failed', error: (dlErr && dlErr.message) || 'download-failed' })
-      continue
-    }
-    const buf = Buffer.from(await blob.arrayBuffer())
-    const { error: upErr } = await supabaseAdmin.storage
-      .from('olongnotes')
-      .update(path, buf, {
-        contentType: note.file_type || 'application/octet-stream',
-        contentDisposition: 'inline',
-        upsert: true,
-      })
-    if (upErr) {
-      results.push({ id: note.id, path, status: 'failed', error: upErr.message })
-    } else {
-      results.push({ id: note.id, path, status: 'updated' })
-    }
-  }
-
-  const summary = {
-    total: results.length,
-    updated: results.filter((r) => r.status === 'updated').length,
-    failed: results.filter((r) => r.status === 'failed').length,
-    skipped: results.filter((r) => r.status === 'skipped').length,
-    wouldUpdate: results.filter((r) => r.status === 'would-update').length,
-    dryRun,
-  }
-  res.json({ summary, results })
-})
-
 // POST /api/notes/:id/report and auth required
 router.post('/:id/report', auth, async (req, res) => {
   const noteId = parseInt(req.params.id)
@@ -799,7 +721,7 @@ router.post('/:id/report', auth, async (req, res) => {
   }
 
   try {
-    const { data: report, error } = await supabase
+    const { data: report, error } = await supabaseAdmin
       .from('reports')
       .insert({
         reporter_id: req.user.id,
