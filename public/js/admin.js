@@ -49,6 +49,29 @@
     return fallback || 'Something went wrong. Please try again.';
   }
 
+  // Prevents duplicate requests from a fast double click on an action.
+  function beginBusy(key, btn) {
+    if (state.busy.has(key)) return false;
+    state.busy.add(key);
+    if (btn) btn.disabled = true;
+    return true;
+  }
+  function endBusy(key, btn) {
+    state.busy.delete(key);
+    if (btn && btn.isConnected) btn.disabled = false;
+  }
+
+  // Reloads the current page after an action and falls back one page
+  // when the current page became empty (for example after deleting the
+  // last row on page 2).
+  async function reloadList(loader, s) {
+    await loader(false);
+    if (!s.items.length && s.offset > 0) {
+      s.offset = Math.max(0, s.offset - PAGE_LIMIT);
+      await loader(false);
+    }
+  }
+
   function formatDate(iso) {
     if (!iso) return '—';
     const d = new Date(iso);
@@ -73,11 +96,11 @@
   const state = {
     tab: 'dashboard',
     adminId: null,
-    adminChecked: false,
+    busy: new Set(),
     loaded: { dashboard: false, notes: false, reports: false, users: false },
-    notes: { status: 'pending', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false },
-    reports: { status: 'pending', targetType: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false },
-    users: { q: '', role: '', status: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false },
+    notes: { status: 'pending', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
+    reports: { status: 'pending', targetType: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
+    users: { q: '', role: '', status: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
   };
 
   // =====================================================
@@ -108,7 +131,6 @@
       return;
     }
     state.adminId = user.id;
-    state.adminChecked = true;
     gate.hidden = true;
     app.hidden = false;
 
@@ -268,7 +290,10 @@
                 const school = (n.schools && n.schools.school_name) || 'No school';
                 const subject = (n.subjects && n.subjects.subject_name) || 'No subject';
                 const status = n.status || 'pending';
-                const href = `document-viewer.html?id=${encodeURIComponent(n.id)}`;
+                const titleText = esc(n.title || 'Untitled note');
+                const titleHtml = status === 'published'
+                  ? `<a class="admin-table__link" href="document-viewer.html?id=${encodeURIComponent(n.id)}">${titleText}</a>`
+                  : `<span class="admin-table__title">${titleText}</span>`;
                 const actions = [];
                 if (status !== 'published') {
                   actions.push(`<button type="button" class="btn btn--primary btn--sm" data-note-action="published" data-id="${esc(n.id)}">Approve</button>`);
@@ -280,7 +305,7 @@
                 return `
                   <tr>
                     <td>
-                      <a class="admin-table__link" href="${esc(href)}">${esc(n.title || 'Untitled note')}</a>
+                      ${titleHtml}
                       <span class="admin-table__sub">#${esc(n.id)}</span>
                     </td>
                     <td>${esc(author)}</td>
@@ -318,7 +343,7 @@
 
   async function loadNotes(reset) {
     const s = state.notes;
-    if (s.loading) return;
+    const reqId = ++s.reqId;
     s.loading = true;
     if (reset) s.offset = 0;
     if (reset) renderNotesTable();
@@ -326,6 +351,7 @@
       const params = new URLSearchParams({ status: s.status, limit: PAGE_LIMIT, offset: s.offset });
       if (s.q) params.set('q', s.q);
       const data = await api.get(`/admin/notes?${params.toString()}`, { auth: true });
+      if (reqId !== s.reqId) return;
       s.items = Array.isArray(data.notes) ? data.notes : [];
       s.total = (data.pagination && data.pagination.total) || 0;
       s.hasMore = Boolean(data.pagination && data.pagination.has_more);
@@ -334,11 +360,14 @@
       renderNoteCounts(s.counts);
     } catch (err) {
       if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
+      if (reqId !== s.reqId) return;
       s.items = [];
       notesEls.table.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load notes.'))}</p>`;
     } finally {
-      s.loading = false;
-      renderNotesTable();
+      if (reqId === s.reqId) {
+        s.loading = false;
+        renderNotesTable();
+      }
     }
   }
 
@@ -353,29 +382,34 @@
     loadNotes(true);
   }
 
-  async function noteAction(id, status) {
+  async function noteAction(id, status, btn) {
+    const key = `note:${id}:${status}`;
+    if (!beginBusy(key, btn)) return;
     try {
       const res = await api.patch(`/admin/notes/${encodeURIComponent(id)}/status`, { status }, { auth: true });
       flash(res.message || 'Note updated.', false);
-      await loadNotes(true);
+      await reloadList(loadNotes, state.notes);
       state.loaded.dashboard = false;
     } catch (err) {
       flash(errMessage(err, 'Could not update the note.'), true);
+    } finally {
+      endBusy(key, btn);
     }
   }
 
-  async function deleteNote(id) {
-    if (!window.confirm('Delete this note and its stored file? This cannot be undone.')) return;
+  async function deleteNote(id, btn) {
+    const key = `delete-note:${id}`;
+    if (!beginBusy(key, btn)) return;
     try {
+      if (!window.confirm('Delete this note and its stored file? This cannot be undone.')) return;
       const res = await api.delete(`/admin/notes/${encodeURIComponent(id)}`, { auth: true });
-      flash(res.message || 'Note deleted.', false);
-      if (state.notes.offset > 0 && state.notes.items.length === 1) {
-        state.notes.offset = Math.max(0, state.notes.offset - PAGE_LIMIT);
-      }
-      await loadNotes(true);
+      flash(res.message || 'Note deleted.', Boolean(res.storage_cleanup === false));
+      await reloadList(loadNotes, state.notes);
       state.loaded.dashboard = false;
     } catch (err) {
       flash(errMessage(err, 'Could not delete the note.'), true);
+    } finally {
+      endBusy(key, btn);
     }
   }
 
@@ -474,7 +508,7 @@
 
   async function loadReports(reset) {
     const s = state.reports;
-    if (s.loading) return;
+    const reqId = ++s.reqId;
     s.loading = true;
     if (reset) s.offset = 0;
     if (reset) renderReportsTable();
@@ -482,6 +516,7 @@
       const params = new URLSearchParams({ status: s.status, limit: PAGE_LIMIT, offset: s.offset });
       if (s.targetType) params.set('target_type', s.targetType);
       const data = await api.get(`/admin/reports?${params.toString()}`, { auth: true });
+      if (reqId !== s.reqId) return;
       s.items = Array.isArray(data.reports) ? data.reports : [];
       s.total = (data.pagination && data.pagination.total) || 0;
       s.hasMore = Boolean(data.pagination && data.pagination.has_more);
@@ -490,11 +525,14 @@
       renderReportCounts(s.counts);
     } catch (err) {
       if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
+      if (reqId !== s.reqId) return;
       s.items = [];
       reportsEls.table.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load reports.'))}</p>`;
     } finally {
-      s.loading = false;
-      renderReportsTable();
+      if (reqId === s.reqId) {
+        s.loading = false;
+        renderReportsTable();
+      }
     }
   }
 
@@ -509,14 +547,18 @@
     loadReports(true);
   }
 
-  async function reportAction(id, status) {
+  async function reportAction(id, status, btn) {
+    const key = `report:${id}:${status}`;
+    if (!beginBusy(key, btn)) return;
     try {
       const res = await api.patch(`/admin/reports/${encodeURIComponent(id)}`, { status }, { auth: true });
       flash(res.message || 'Report updated.', false);
-      await loadReports(true);
+      await reloadList(loadReports, state.reports);
       state.loaded.dashboard = false;
     } catch (err) {
       flash(errMessage(err, 'Could not update the report.'), true);
+    } finally {
+      endBusy(key, btn);
     }
   }
 
@@ -631,7 +673,7 @@
 
   async function loadUsers(reset) {
     const s = state.users;
-    if (s.loading) return;
+    const reqId = ++s.reqId;
     s.loading = true;
     if (reset) s.offset = 0;
     if (reset) renderUsersTable();
@@ -641,6 +683,7 @@
       if (s.role) params.set('role', s.role);
       if (s.status) params.set('status', s.status);
       const data = await api.get(`/admin/users?${params.toString()}`, { auth: true });
+      if (reqId !== s.reqId) return;
       s.items = Array.isArray(data.users) ? data.users : [];
       s.total = (data.pagination && data.pagination.total) || 0;
       s.hasMore = Boolean(data.pagination && data.pagination.has_more);
@@ -649,42 +692,53 @@
       renderUserCounts(s.counts);
     } catch (err) {
       if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
+      if (reqId !== s.reqId) return;
       s.items = [];
       usersEls.table.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load users.'))}</p>`;
     } finally {
-      s.loading = false;
-      renderUsersTable();
+      if (reqId === s.reqId) {
+        s.loading = false;
+        renderUsersTable();
+      }
     }
   }
 
-  async function changeUserStatus(id, status) {
-    if (status === 'suspended') {
-      const ok = window.confirm('Suspend this account? The user will be blocked from signing in.');
-      if (!ok) return;
-    }
+  async function changeUserStatus(id, status, btn) {
+    const key = `user-status:${id}`;
+    if (!beginBusy(key, btn)) return;
     try {
+      if (status === 'suspended') {
+        const ok = window.confirm('Suspend this account? The user will be blocked from signing in.');
+        if (!ok) return;
+      }
       const res = await api.patch(`/admin/users/${encodeURIComponent(id)}/status`, { status }, { auth: true });
       flash(res.message || 'Account status updated.', false);
-      await loadUsers(true);
+      await reloadList(loadUsers, state.users);
       state.loaded.dashboard = false;
     } catch (err) {
       flash(errMessage(err, 'Could not update the account status.'), true);
+    } finally {
+      endBusy(key, btn);
     }
   }
 
-  async function changeUserRole(id, role) {
+  async function changeUserRole(id, role, btn) {
     if (!ASSIGNABLE_ROLES.includes(role)) {
       flash('Role must be viewer, limited, or verified.', true);
       return;
     }
+    const key = `user-role:${id}`;
+    if (!beginBusy(key, btn)) return;
     try {
       const res = await api.patch(`/admin/users/${encodeURIComponent(id)}/role`, { role }, { auth: true });
       flash(res.message || 'Role updated.', false);
-      await loadUsers(true);
+      await reloadList(loadUsers, state.users);
       state.loaded.dashboard = false;
     } catch (err) {
       flash(errMessage(err, 'Could not update the role.'), true);
-      await loadUsers(true);
+      await reloadList(loadUsers, state.users);
+    } finally {
+      endBusy(key, btn);
     }
   }
 
@@ -746,11 +800,11 @@
     notesEls.table && notesEls.table.addEventListener('click', (e) => {
       const statusBtn = e.target.closest('[data-note-action]');
       if (statusBtn) {
-        noteAction(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-note-action'));
+        noteAction(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-note-action'), statusBtn);
         return;
       }
       const delBtn = e.target.closest('[data-note-delete]');
-      if (delBtn) deleteNote(delBtn.getAttribute('data-note-delete'));
+      if (delBtn) deleteNote(delBtn.getAttribute('data-note-delete'), delBtn);
     });
 
     // Reports
@@ -773,7 +827,7 @@
     });
     reportsEls.table && reportsEls.table.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-report-action]');
-      if (btn) reportAction(btn.getAttribute('data-id'), btn.getAttribute('data-report-action'));
+      if (btn) reportAction(btn.getAttribute('data-id'), btn.getAttribute('data-report-action'), btn);
     });
 
     // Users
@@ -803,14 +857,14 @@
     usersEls.table && usersEls.table.addEventListener('click', (e) => {
       const statusBtn = e.target.closest('[data-user-status-action]');
       if (statusBtn) {
-        changeUserStatus(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-user-status-action'));
+        changeUserStatus(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-user-status-action'), statusBtn);
         return;
       }
       const applyBtn = e.target.closest('[data-user-role-apply]');
       if (applyBtn) {
         const id = applyBtn.getAttribute('data-user-role-apply');
         const select = usersEls.table.querySelector(`[data-user-role-select="${CSS.escape(String(id))}"]`);
-        if (select) changeUserRole(id, select.value);
+        if (select) changeUserRole(id, select.value, applyBtn);
       }
     });
   }

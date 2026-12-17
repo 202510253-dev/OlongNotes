@@ -38,8 +38,8 @@ architecture and the open gaps so the next session can start Phase 5
       clear UI login only when the refresh is rejected
 - [ ] Password reset / forgot-password flow (no route in this repo)
 - [ ] 2FA, email change, account deletion (profile UI says "Coming soon")
-- [ ] Admin UI for changing roles / suspending users (role edits are
-      manual in the database today)
+- [x] Admin UI for changing roles / suspending users
+      (`public/admin.html` Users tab; the `admin` role stays DB-only)
 
 **Notes**
 - [x] Multi-file upload (max 10 files, 10 MB each) → Supabase Storage
@@ -55,8 +55,8 @@ architecture and the open gaps so the next session can start Phase 5
       cleans storage), report
 - [x] Admin backfill route (`POST /api/admin/notes/backfill-inline`,
       moved from `/api/notes/admin/backfill-inline`)
-- [ ] Pending-note approval / rejection (no endpoint exists yet — see
-      **Open gaps #1**)
+- [x] Pending-note approval / rejection (`PATCH /api/admin/notes/:id/status`,
+      Notes tab in `admin.html`)
 
 **Q&A (community)**
 - [x] Ask question (`POST /api/questions`, roles
@@ -105,7 +105,8 @@ architecture and the open gaps so the next session can start Phase 5
 - [x] Note approval endpoint (`PATCH /api/admin/notes/:id/status`)
 - [x] `reports` resolver columns (`resolved_by`, `resolved_at`) exist
       live and resolve/dismiss works; `handoff/phase5-admin-migration.sql`
-      is an idempotent reference for fresh environments
+      is an idempotent, transactional reference for environments that
+      already have `public.reports` and `public.users`
 - [x] Admin nav link added in `script.js` (`applyRole` → `syncAdminLinks`),
       shown only when the signed-in user's role is `admin`
 
@@ -132,8 +133,8 @@ architecture and the open gaps so the next session can start Phase 5
 - `middleware/auth.js` — auth middleware + `ensureProfile`
 - `middleware/session-cookie.js` — HttpOnly cookie read/write/token
   extraction
-- `middleware/adminOnly.js` — strict `role === 'admin'` guard (unused so
-  far because `routes/admin.js` is a stub)
+- `middleware/adminOnly.js` — strict `role === 'admin'` guard (applied
+  by `routes/admin.js` to every `/api/admin` route)
 - `routes/*.js` — one router per domain (see API reference below)
 - `public/*.html`, `public/js/*.js`, `public/css/*.css` — static
   frontend, no build step
@@ -223,7 +224,7 @@ Express 5 (server.js)
   ├─ /api/answers    → routes/answers.js
   ├─ /api/users      → routes/users.js
   ├─ /api/folders    → routes/folders.js
-  ├─ /api/admin      → routes/admin.js    (EMPTY STUB)
+  ├─ /api/admin      → routes/admin.js    (auth + adminOnly)
   ├─ /api/stats      → routes/stats.js
   ├─ /api/config     → routes/config.js
   ├─ GET /health     → { status: 'ok', project: 'OlongNotes' }
@@ -332,9 +333,8 @@ Roles in `users.role`:
   (`ALLOWED_UPLOAD_ROLES` in `routes/questions.js`; the same inline
   array in `routes/notes.js`, and `stats.js` counts the same roles as
   "contributors").
-- `middleware/adminOnly.js` exists (`req.user.role === 'admin'`, else
-  401/403) and is meant to run only after `auth`, but nothing uses it
-  yet.
+- `middleware/adminOnly.js` (`req.user.role === 'admin'`, else 401/403)
+  runs only after `auth`; `routes/admin.js` applies it to every route.
 - `users.account_status === 'suspended'` is blocked by the auth
   middleware with 403.
 - Any logged-in user can like, bookmark, report, create folders, edit
@@ -342,9 +342,11 @@ Roles in `users.role`:
 
 ### Data model (as inferred from the route code)
 
-There are no SQL migrations in this repo — the schema lives in the
-Supabase project. These are the tables, RPCs and storage paths the code
-touches.
+The schema lives in the Supabase project. `handoff/phase5-admin-migration.sql`
+is an optional, transactional, idempotent reference script for the
+Phase 5 `reports` audit columns and status CHECK (it assumes
+`public.reports` and `public.users` already exist). These are the
+tables, RPCs and storage paths the code touches.
 
 **Tables**
 
@@ -356,7 +358,7 @@ touches.
 | `program_categories` | `id`, name/order fields (`GET /api/program-categories`) |
 | `programs` | `id`, `category_id`, `parent_program_id` (null = top-level, else major), name |
 | `shs_strands`, `shs_tracks` | referenced via embed from `subjects` |
-| `notes` | `id`, `title`, `annotation`, `subject_id`, `school_id`, `grade_level`, `file_url`, `file_type` (MIME), `file_size`, `user_id`, `status` (`pending` / `published`), `group_id`, `download_count`, `view_count`, `likes_count`, `bookmarks_count`, `created_at`, `updated_at` |
+| `notes` | `id`, `title`, `annotation`, `subject_id`, `school_id`, `grade_level`, `file_url`, `file_type` (MIME), `file_size`, `user_id`, `status` (`pending` / `published` / `rejected`), `group_id`, `download_count`, `view_count`, `likes_count`, `bookmarks_count`, `created_at`, `updated_at` |
 | `likes` | `note_id`, `user_id` (toggle per note) |
 | `bookmarks` | `note_id`, `user_id` (toggle per note) |
 | `questions` | `id`, `user_id`, `subject_id` (nullable), `school_id`, `grade_level`, `title` (derived from first ~70 chars of body), `body`, `status` (`unanswered` / `answered`), `likes_count`, `answers_count`, `points`, `created_at`, `updated_at` |
@@ -425,7 +427,7 @@ All responses are JSON. Errors are `{ message: string }` with
 | `POST /:id/like` | Auth | Toggle; updates `likes_count` |
 | `POST /:id/bookmark` | Auth | Toggle; updates `bookmarks_count` |
 | `GET /:id/download` | public | Increments `download_count`; returns `{ file_url }` |
-| `DELETE /:id` | Auth (owner/admin) | Deletes row + storage file |
+| `DELETE /:id` | Auth (owner/admin) | Deletes note child rows (`likes`, `bookmarks`, `folder_items`), then the notes row + storage file; manual ownership check (403 for non-owner) |
 | `POST /admin/backfill-inline` | — | MOVED to `POST /api/admin/notes/backfill-inline` (no callers remained) |
 | `POST /:id/report` | Auth | Inserts a `reports` row |
 
@@ -510,13 +512,13 @@ all queries through `supabaseAdmin`; list endpoints use
 | `GET /stats` | `{ users: { total, admins, contributors }, notes: { published, pending, rejected }, questions, answers, reports: { pending }, schools, subjects }`; no-cache |
 | `GET /notes` | `?status=pending\|published\|rejected\|all` (default pending), `?q=` title search; returns `{ notes, pagination, counts }` |
 | `PATCH /notes/:id/status` | Body `{ status: 'published' \| 'rejected' }` |
-| `DELETE /notes/:id` | Deletes storage file + row |
+| `DELETE /notes/:id` | Deletes note child rows (`likes`, `bookmarks`, `folder_items`), then the notes row + storage file; returns `storage_cleanup` |
 | `GET /reports` | `?status=pending\|resolved\|dismissed\|all`, `?target_type=note\|question\|answer`; hydrates reporter + target; `{ reports, pagination, counts }` |
 | `PATCH /reports/:id` | Body `{ status: 'resolved' \| 'dismissed' }`; pending only; sets `resolved_by`, `resolved_at` |
 | `GET /users` | `?q=` (user_name/email), `?role=`, `?status=`; safe columns only; `{ users, pagination, counts: { roles, statuses } }` |
 | `PATCH /users/:id/status` | Body `{ status: 'active' \| 'suspended' }`; blocks self and admins |
 | `PATCH /users/:id/role` | Body `{ role: 'viewer' \| 'limited' \| 'verified' }`; admin is DB-only; blocks self and admins |
-| `POST /notes/backfill-inline` | Moved from `/api/notes/admin/backfill-inline`; `dryRun` defaults to true |
+| `POST /notes/backfill-inline` | Moved from `/api/notes/admin/backfill-inline`. Dry-run by default: a missing body, `{}`, and `{ dryRun: true }` do no writes; only an explicit boolean `{ dryRun: false }` re-uploads with inline disposition. Returns `{ summary, results }` |
 | `GET /health` | public | `{ status: 'ok', project: 'OlongNotes' }` |
 
 **Helper exports**
@@ -614,7 +616,9 @@ scripts** — all behavior lives in `public/js/*.js`.
    a temporary admin; `reports.status` already accepts `resolved` /
    `dismissed`. Note: `routes/notes.js` upload + note report and
    `routes/answers.js` answer report were switched to `supabaseAdmin`
-   because the anon client was blocked by RLS.
+   because the anon client was blocked by RLS. The migration SQL is
+   transactional and assumes `public.reports` / `public.users` already
+   exist; do not run it on live without a backup.
 1. **`questions.js` PATCH/DELETE rely on anon-client RLS.** They call
    `supabase.from('questions').update/delete(...)` after a manual
    ownership check. Since the backend anon client has no user JWT,
@@ -664,6 +668,27 @@ scripts** — all behavior lives in `public/js/*.js`.
     available through supabase-js): multi-step uploads, tag inserts,
     accepts and folder ops rely on ordering + cleanup/rollback blocks.
     Keep the cleanup patterns when editing those routes.
+14. **No admin preview for pending/rejected notes.** The admin Notes
+    tab shows their titles as plain text (only published titles link
+    to `document-viewer.html`, which returns 404 for non-published
+    notes). An admin preview route would be a new feature.
+15. **Polymorphic reports are not deleted when a note is deleted.**
+    `reports.target_id` is not a foreign key, so the report row stays
+    and the Reports tab labels the target as missing. This is
+    intentional for now.
+16. **Note delete removes child rows first (fixed).** Both
+    `DELETE /api/admin/notes/:id` and `DELETE /api/notes/:id` delete the
+    `likes`, `bookmarks`, and `folder_items` rows for the note before
+    deleting the `notes` row, then the storage file. The cleanup is not
+    transactional (no SQL transaction): if a later step fails, earlier
+    child rows are already removed but the note row and file remain,
+    and retrying the delete is safe. Polymorphic `reports` rows are
+    still left in place (see item 15); `activity_log` is not touched.
+17. **Admin count cards are global by design.** The notes / reports /
+    users status, role, and account-status cards are total counts and
+    are not filtered by the active search or target-type filter.
+18. **`parseStoragePath` is duplicated** in `routes/notes.js` and
+    `routes/admin.js`; keep the two copies in sync (dedupe later).
 
 ---
 
@@ -698,8 +723,11 @@ scripts** — all behavior lives in `public/js/*.js`.
   (`pending`).
 - **Role model is `viewer` → `limited` / `verified` → `admin`.** Only
   the three contributor roles can upload notes or post questions /
-  answers. New accounts are always `viewer`; promotion is manual in
-  the database until admin tooling exists.
+  answers. New accounts are always `viewer`. Non-admin roles
+  (`viewer` / `limited` / `verified`) and account status
+  (`active` / `suspended`) can be managed in the admin dashboard; the
+  `admin` role itself remains DB-only and cannot be granted or removed
+  through the API.
 - **README is older than the code.** Treat git history and this file as
   more current for auth, roles and routes.
 
@@ -709,15 +737,17 @@ scripts** — all behavior lives in `public/js/*.js`.
 
 Ordered by likely value; pick with the user before starting.
 
-1. **Phase 5 — admin backend + dashboard.**
+1. **Phase 5 — admin backend + dashboard (done).** Implemented in
+   `8bfbf62`; review fixes committed on `main` (2026-12-17).
    - `routes/admin.js` with `auth` + `adminOnly`: pending notes queue
      (list / approve / reject / delete with storage cleanup), reports
      queue (list / resolve / dismiss), user management (list, change
-     role, suspend / unsuspend, maybe delete), stats.
-   - Replace `public/admin.html` placeholder with a real dashboard page
-     wired to those routes, following the existing page/script pattern.
-   - Decide whether `POST /api/notes/admin/backfill-inline` moves under
-     `/api/admin`.
+     role, suspend / unsuspend), stats.
+   - `public/admin.html` + `admin.js` + `admin.css` wired to those
+     routes.
+   - Backfill moved to `POST /api/admin/notes/backfill-inline`.
+   - Remaining Phase 5 open gaps are listed under **Open gaps** items
+     14-18.
 2. **Move `questions.js` PATCH/DELETE onto `supabaseAdmin`** (or confirm
    the RLS policies that make them work today) and audit other routes
    for the same anon-write assumption.
@@ -763,6 +793,85 @@ Ordered by likely value; pick with the user before starting.
 ---
 
 ## Session log
+
+### 2026-12-17 — Phase 5 review fixes
+
+- Fixed the review findings:
+  - Backfill dry-run default: a missing body, `{}`, and `{ dryRun: true }`
+    are dry-runs; only an explicit boolean `{ dryRun: false }` writes.
+  - Report resolve/dismiss update is atomic (`.eq('status', 'pending')`);
+    a second or parallel request returns 400 and does not change
+    `resolved_by` / `resolved_at`.
+  - `routes/notes.js` upload catch now deletes already-inserted note
+    rows before removing uploaded storage objects.
+  - Admin list loaders use a request token (`reqId`) so rapid
+    filter/search changes always apply the newest response and no
+    request is dropped while another is loading.
+  - `countRows` throws on error and report target hydration errors
+    return 500 instead of zero / "deleted" placeholders.
+  - Admin action handlers stay on the current page, fall back one page
+    when it becomes empty, and block double submit per action.
+  - Pending/rejected note titles are plain text; published titles
+    still link to `document-viewer.html`.
+  - Note delete returns `storage_cleanup: false` with a warning message
+    when storage removal fails; the success message is unchanged on
+    success.
+  - Backfill list error no longer includes the raw DB error; `parseId`
+    is strict (`^\d+$`, safe integer); removed unused `adminChecked`.
+  - `handoff/phase5-admin-migration.sql` is now transactional, checks
+    existing status values first, and only drops status-only CHECKs.
+  - Handoff drift fixed (`adminOnly` usage, `notes.status` values,
+    roles, backlog, backfill docs, open gaps 14-18).
+  - Note delete child cleanup: both `DELETE /api/admin/notes/:id` and
+    `DELETE /api/notes/:id` remove `likes`, `bookmarks`, and
+    `folder_items` rows for the note before deleting the `notes` row
+    and storage file (the FK `bookmarks_note_id_fkey` blocked deletes).
+    The child list is duplicated in both route files with a keep-in-sync
+    comment; cleanup is non-transactional, retrying is safe. The owner
+    route now fetches/deletes with `supabaseAdmin` and `.maybeSingle()`,
+    keeping the manual ownership check (403).
+- Verified live with disposable admin/limited users on port 3999:
+  - `node --check` on changed JS; `/health` returns 200.
+  - Access: guest 401; signed-in non-admin 403 and the browser gate
+    shows "Admins only" with only `/api/auth/me` among auth/admin
+    calls; admin 200.
+  - Backfill with no body, `{}`, and `{ dryRun: true }` all returned
+    200 dry-run results (`would-update` / `skipped`). `{ dryRun: false }`
+    was not run because it would re-upload every published note in the
+    live project.
+  - Reports: first resolve 200; second 400; fields unchanged.
+    Two parallel PATCHes: exactly one 200 and one 400.
+  - Notes: `/notes/12abc/status` -> 400; missing id -> 404; multi-file
+    upload happy path -> 201 with 2 pending notes; admin delete of a
+    disposable note removed the row and storage object and returned
+    `storage_cleanup: true`.
+  - Browser: pending titles render as spans, published titles as links;
+    an action on page 2 stayed on page 2; deleting the last row on
+    page 2 fell back to page 1; double-click on Approve, Resolve, and
+    Suspend sent one request each; delayed-response race tests (Notes
+    filters and Users role filter) ended with the newest request
+    rendered; no CSP/JS console errors.
+  - One accidental probe: a UI test clicked Delete on pre-existing
+    pending note #3. The request returned 500 (FK
+    `bookmarks_note_id_fkey`, code 23503); the note row and its storage
+    file were verified unchanged.
+  - Note-delete child cleanup (live, disposable data): admin delete of
+    a note with likes, bookmarks, and folder_items returned 200
+    `Note deleted successfully.` with `storage_cleanup: true`, and the
+    note row, storage file, and all three child rows were gone; owner
+    delete of a note with the same children returned 200 and removed
+    row, file, and child rows; non-owner delete returned 403 with the
+    note, file, and bookmark intact; a note with no child rows deleted
+    normally; admin delete of the guarded note then cleaned it up.
+    Pre-existing pending note #3 and its storage object were checked
+    before and after and were unchanged.
+  - All disposable users, notes, reports, activity rows, and storage
+    files were removed (leftovers: 0).
+- Not verified: partial upload failure cleanup (code-reviewed only);
+  migration SQL was not run (no disposable Postgres); the UI warning
+  for a storage-cleanup failure (code-reviewed only); the note-delete
+  child-cleanup failure path and partial-cleanup state (code-reviewed
+  only).
 
 ### 2026-12-17 — Phase 5 admin dashboard + live verification
 

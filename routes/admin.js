@@ -40,15 +40,23 @@ const PAGE_LIMIT_DEFAULT = 20
 const PAGE_LIMIT_MAX = 100
 const ANSWER_PREVIEW_LENGTH = 140
 
+// Child tables that reference notes via note_id and must be cleared before
+// deleting a notes row (or the FK blocks the delete). Keep this list in sync
+// with the copy in routes/notes.js. Polymorphic reports and activity_log are
+// intentionally left alone.
+const NOTE_CHILD_TABLES = ['likes', 'bookmarks', 'folder_items']
+
 // Every admin route requires a signed-in admin.
 router.use(auth, adminOnly)
 
 // ---------- Helpers ----------
 
 // Parses a positive integer path param. Returns null if missing/invalid.
+// Strict: the whole string must be digits (rejects "12abc").
 function parseId(raw) {
-  const n = parseInt(raw, 10)
-  if (!Number.isFinite(n) || n <= 0) return null
+  if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null
+  const n = Number(raw)
+  if (!Number.isSafeInteger(n) || n <= 0) return null
   return n
 }
 
@@ -86,14 +94,15 @@ function orLikeValue(term) {
   return `"%${escapeLike(cleaned)}%"`
 }
 
-// Runs a head-only exact count query. Returns the number or 0.
+// Runs a head-only exact count query. Throws on error so the caller's
+// try/catch returns 500 instead of a false zero.
 async function countRows(table, applyFilters) {
   let query = supabaseAdmin.from(table).select('id', { count: 'exact', head: true })
   if (applyFilters) query = applyFilters(query)
   const { count, error } = await query
   if (error) {
     console.error(`[admin] count ${table} failed:`, error)
-    return 0
+    throw error
   }
   return typeof count === 'number' ? count : 0
 }
@@ -115,6 +124,20 @@ function parseStoragePath(url) {
   const idx = url.indexOf(marker)
   if (idx === -1) return null
   return url.slice(idx + marker.length) || null
+}
+
+// Deletes child rows that reference a note. Non-transactional: if a later
+// step fails, earlier child rows are already gone but the note row and file
+// remain, and retrying the delete is safe.
+async function deleteNoteChildren(noteId, logLabel) {
+  for (const table of NOTE_CHILD_TABLES) {
+    const { error } = await supabaseAdmin.from(table).delete().eq('note_id', noteId)
+    if (error) {
+      console.error(`[${logLabel}] note-child cleanup (${table}) failed:`, error)
+      return false
+    }
+  }
+  return true
 }
 
 // ---------- GET /api/admin/stats ----------
@@ -285,8 +308,9 @@ router.patch('/notes/:id/status', async (req, res) => {
 })
 
 // ---------- DELETE /api/admin/notes/:id ----------
-// Deletes the storage file and the notes row. Same flow as the owner
-// delete route in routes/notes.js (row first, then storage cleanup).
+// Deletes child rows (likes, bookmarks, folder_items), then the notes row,
+// then the storage file. Same flow as the owner delete route in
+// routes/notes.js (row first, then storage cleanup).
 router.delete('/notes/:id', async (req, res) => {
   const noteId = parseId(req.params.id)
   if (!noteId) return res.status(400).json({ message: 'Invalid note id.' })
@@ -304,6 +328,11 @@ router.delete('/notes/:id', async (req, res) => {
     }
     if (!note) return res.status(404).json({ message: 'Note not found.' })
 
+    const childrenCleared = await deleteNoteChildren(noteId, 'admin')
+    if (!childrenCleared) {
+      return res.status(500).json({ message: 'Could not delete note.' })
+    }
+
     const { error: deleteError } = await supabaseAdmin
       .from('notes')
       .delete()
@@ -314,6 +343,7 @@ router.delete('/notes/:id', async (req, res) => {
       return res.status(500).json({ message: 'Could not delete note.' })
     }
 
+    let storageCleanup = true
     if (note.file_url) {
       const filePath = parseStoragePath(note.file_url)
       if (filePath) {
@@ -323,9 +353,11 @@ router.delete('/notes/:id', async (req, res) => {
         if (storageError) {
           console.error('[admin] Storage delete error — file may be orphaned:', storageError)
           console.error('[admin] Orphaned path:', filePath)
+          storageCleanup = false
         }
       } else {
         console.warn('[admin] Could not parse storage path from URL — file not deleted:', note.file_url)
+        storageCleanup = false
       }
     }
 
@@ -336,7 +368,12 @@ router.delete('/notes/:id', async (req, res) => {
       `Note ${noteId} deleted by admin`
     )
 
-    return res.status(200).json({ message: 'Note deleted successfully.' })
+    return res.status(200).json({
+      message: storageCleanup
+        ? 'Note deleted successfully.'
+        : 'Note deleted, but the stored file could not be removed. Check the server log.',
+      storage_cleanup: storageCleanup,
+    })
   } catch (err) {
     console.error('[admin] DELETE /notes/:id exception:', err)
     return res.status(500).json({ message: 'Server error.' })
@@ -419,7 +456,10 @@ router.get('/reports', async (req, res) => {
       ['questions', questionsRes],
       ['answers', answersRes],
     ]) {
-      if (result.error) console.error(`[admin] GET /reports hydration (${label}) error:`, result.error)
+      if (result.error) {
+        console.error(`[admin] GET /reports hydration (${label}) error:`, result.error)
+        return res.status(500).json({ message: 'Could not load report targets.' })
+      }
     }
 
     const reportersById = {}
@@ -523,19 +563,23 @@ router.patch('/reports/:id', async (req, res) => {
         resolved_at: new Date().toISOString(),
       })
       .eq('id', reportId)
+      .eq('status', 'pending')
       .select('id, status, resolved_by, resolved_at')
       .maybeSingle()
 
-    if (updateError || !updated) {
+    if (updateError) {
       console.error('[admin] PATCH /reports/:id update error:', updateError)
       // 23514 = CHECK constraint violation. The reports.status CHECK must
       // allow 'resolved' and 'dismissed' — see handoff/phase5-admin-migration.sql.
-      if (updateError && updateError.code === '23514') {
+      if (updateError.code === '23514') {
         return res.status(400).json({
           message: "Could not update report status. The reports.status constraint must allow 'resolved' and 'dismissed' — run handoff/phase5-admin-migration.sql in Supabase.",
         })
       }
       return res.status(500).json({ message: 'Could not update report.' })
+    }
+    if (!updated) {
+      return res.status(400).json({ message: 'Only pending reports can be resolved or dismissed.' })
     }
 
     return res.status(200).json({
@@ -737,16 +781,19 @@ router.patch('/users/:id/role', async (req, res) => {
 // behavior). Re-uploads every published note's storage object with
 // Content-Disposition: inline so document-viewer.html renders it in the
 // iframe instead of auto-downloading. Idempotent.
-// Body: { dryRun?: boolean } — default true (no writes).
+// Body: { dryRun?: boolean }. Dry-run unless the body explicitly says
+// { dryRun: false }: a missing body, `{}`, and { dryRun: true } do no
+// writes; only an explicit boolean { dryRun: false } writes.
 router.post('/notes/backfill-inline', async (req, res) => {
-  const dryRun = req.body && req.body.dryRun !== false
+  const dryRun = !req.body || req.body.dryRun !== false
 
   const { data: notes, error } = await supabaseAdmin
     .from('notes')
     .select('id, file_url, file_type')
     .eq('status', 'published')
   if (error) {
-    return res.status(500).json({ message: 'Failed to list notes.', error: error.message })
+    console.error('[admin] backfill-inline list error:', error)
+    return res.status(500).json({ message: 'Failed to list notes.' })
   }
 
   const results = []

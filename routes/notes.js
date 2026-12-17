@@ -15,6 +15,26 @@ const STATUS = {
   REJECTED: 'rejected'
 }
 
+// Child tables that reference notes via note_id and must be cleared before
+// deleting a notes row (or the FK blocks the delete). Keep this list in sync
+// with the copy in routes/admin.js. Polymorphic reports and activity_log are
+// intentionally left alone.
+const NOTE_CHILD_TABLES = ['likes', 'bookmarks', 'folder_items']
+
+// Deletes child rows that reference a note. Non-transactional: if a later
+// step fails, earlier child rows are already gone but the note row and file
+// remain, and retrying the delete is safe.
+async function deleteNoteChildren(noteId, logLabel) {
+  for (const table of NOTE_CHILD_TABLES) {
+    const { error } = await supabaseAdmin.from(table).delete().eq('note_id', noteId)
+    if (error) {
+      console.error(`[${logLabel}] note-child cleanup (${table}) failed:`, error)
+      return false
+    }
+  }
+  return true
+}
+
 // Extracts the storage path from a Supabase public URL
 // Returns null if the URL doesn't match the expected format
 function parseStoragePath(url) {
@@ -319,7 +339,17 @@ router.post('/', auth, (req, res, next) => {
 
   } catch (err) {
     console.error('Upload error:', err)
-    // Attempt cleanup of any files already uploaded to storage.
+    // Roll back any note rows already inserted, then remove the files
+    // already uploaded to storage so no orphaned rows or files remain.
+    if (createdNotes.length) {
+      const { error: cleanupError } = await supabaseAdmin
+        .from('notes')
+        .delete()
+        .in('id', createdNotes.map((n) => n.id))
+      if (cleanupError) {
+        console.error('Upload cleanup error: could not delete created note rows:', cleanupError)
+      }
+    }
     if (uploadedPaths.length) {
       await supabaseAdmin.storage.from('olongnotes').remove(uploadedPaths).catch(() => {})
     }
@@ -651,13 +681,17 @@ router.delete('/:id', auth, async (req, res) => {
   const noteId = parseInt(req.params.id)
 
   try {
-    const { data: note, error: fetchError } = await supabase
+    const { data: note, error: fetchError } = await supabaseAdmin
       .from('notes')
       .select('id, user_id, file_url')
       .eq('id', noteId)
-      .single()
+      .maybeSingle()
 
-    if (fetchError || !note) {
+    if (fetchError) {
+      console.error('[notes] DELETE /:id fetch error:', fetchError)
+      return res.status(500).json({ message: 'Server error.' })
+    }
+    if (!note) {
       return res.status(404).json({ message: 'Note not found.' })
     }
 
@@ -665,13 +699,19 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: 'You can only delete your own notes.' })
     }
 
-    // Delete from database first
-    const { error: deleteError } = await supabase
+    // Clear note-referencing child rows first, then delete the note row.
+    const childrenCleared = await deleteNoteChildren(noteId, 'notes')
+    if (!childrenCleared) {
+      return res.status(500).json({ message: 'Could not delete note.' })
+    }
+
+    const { error: deleteError } = await supabaseAdmin
       .from('notes')
       .delete()
       .eq('id', noteId)
 
     if (deleteError) {
+      console.error('[notes] DELETE /:id delete error:', deleteError)
       return res.status(500).json({ message: 'Could not delete note.' })
     }
 
