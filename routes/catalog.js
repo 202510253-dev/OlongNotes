@@ -198,11 +198,12 @@ router.get('/featured', async (req, res) => {
         likes_count,
         created_at,
         status,
-        users ( user_name ),
+        users!user_id ( user_name ),
         schools ( school_name ),
         subjects ( subject_name )
       `)
       .eq('status', 'published')
+      .is('archived_at', null)
       // PostgREST doesn't allow ordering by an expression — sort by
       // the dominant engagement signal (likes_count) first, with
       // download_count as the tiebreaker so equally-liked notes

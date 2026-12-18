@@ -28,7 +28,8 @@ router.get('/', async (req, res) => {
       supabase
         .from('notes')
         .select('id', { count: 'exact', head: true })
-        .eq('status', 'published'),
+        .eq('status', 'published')
+        .is('archived_at', null),
       supabase
         .from('users')
         .select('id', { count: 'exact', head: true })
@@ -38,7 +39,8 @@ router.get('/', async (req, res) => {
         .select('id', { count: 'exact', head: true }),
       supabase
         .from('questions')
-        .select('id', { count: 'exact', head: true }),
+        .select('id', { count: 'exact', head: true })
+        .is('archived_at', null),
     ])
 
     if (notes.error || contributors.error || schools.error || questions.error) {

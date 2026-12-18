@@ -130,7 +130,8 @@ router.get('/:id', auth, async (req, res) => {
           bookmarks_count,
           created_at,
           status,
-          users ( user_name ),
+          archived_at,
+          users!user_id ( user_name ),
           schools ( school_name ),
           subjects ( subject_name )
         )
@@ -149,10 +150,9 @@ router.get('/:id', auth, async (req, res) => {
     // table uses `created_at` (not `added_at`) to timestamp when a note
     // was added to the folder — we surface it as `added_at` for the
     // frontend's mental model.
-    const notes = (items || []).map((item) => ({
-      ...(item.notes || {}),
-      added_at: item.created_at,
-    }))
+    const notes = (items || [])
+      .map((item) => ({ ...(item.notes || {}), added_at: item.created_at }))
+      .filter((n) => !n.archived_at)
 
     return res.status(200).json({
       folder: {
@@ -212,6 +212,7 @@ router.post('/:id/items', auth, async (req, res) => {
       .from('notes')
       .select('id')
       .eq('id', noteId)
+      .is('archived_at', null)
       .maybeSingle()
     if (noteError) {
       console.error('[folders] POST /:id/items note check error:', noteError)

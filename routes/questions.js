@@ -179,11 +179,22 @@ async function toggleQuestionInteraction(req, res, {
     // need it to award the +1 like points to the right person on the
     // ON transition. Reading once and reusing beats issuing a second
     // round-trip per toggle.
+    const parentSelect = parentTable === 'answers'
+      ? ownerIdField + ', archived_at, questions ( archived_at )'
+      : ownerIdField + ', archived_at'
     const { data: parentRow } = await supabase
       .from(parentTable)
-      .select(ownerIdField)
+      .select(parentSelect)
       .eq(parentIdField, parentId)
+      .is('archived_at', null)
       .maybeSingle()
+
+    if (!parentRow) {
+      return res.status(404).json({ message: 'Not found.' })
+    }
+    if (parentTable === 'answers' && parentRow.questions && parentRow.questions.archived_at) {
+      return res.status(404).json({ message: 'Not found.' })
+    }
     const ownerId = parentRow ? parentRow[ownerIdField] : null
 
     if (existing) {
@@ -464,6 +475,7 @@ router.get('/', async (req, res) => {
         users:user_id ( user_name, role, avatar_url ),
         subjects:subject_id ( subject_name )
       `, { count: 'exact' })
+      .is('archived_at', null)
       .range(pageOffset, pageOffset + pageLimit - 1)
 
     // Server-side sort. This must NOT happen client-side (the current
@@ -563,8 +575,27 @@ router.get('/', async (req, res) => {
       }
     }
 
+    // Visible (non-archived) answer counts + accepted flags. answers_count
+    // and status are recomputed from live answers so archived answers and
+    // archived accepted answers never leak into the public payload.
+    const visibleCounts = {}
+    const visibleAccepted = new Set()
+    if (ids.length > 0) {
+      const { data: ansRows } = await supabase
+        .from('answers')
+        .select('question_id, is_accepted')
+        .in('question_id', ids)
+        .is('archived_at', null)
+      for (const a of ansRows || []) {
+        visibleCounts[a.question_id] = (visibleCounts[a.question_id] || 0) + 1
+        if (a.is_accepted) visibleAccepted.add(a.question_id)
+      }
+    }
+
     const questions = (rows || []).map((r) => ({
       ...r,
+      answers_count: visibleCounts[r.id] || 0,
+      status: visibleAccepted.has(r.id) ? STATUS.ANSWERED : STATUS.UNANSWERED,
       tags: tagsByQuestionId[r.id] || [],
     }))
 
@@ -603,6 +634,7 @@ router.get('/trending-subjects', async (req, res) => {
       .from('questions')
       .select('subject_id, subjects:subject_id ( subject_name )')
       .not('subject_id', 'is', null)
+      .is('archived_at', null)
 
     if (error) {
       console.error('[questions] trending-subjects error:', error)
@@ -672,6 +704,7 @@ router.get('/:id', async (req, res) => {
         subjects:subject_id ( subject_name )
       `)
       .eq('id', questionId)
+      .is('archived_at', null)
       .maybeSingle()
 
     if (qError) {
@@ -698,6 +731,7 @@ router.get('/:id', async (req, res) => {
           users:user_id ( user_name, role, avatar_url )
         `)
         .eq('question_id', questionId)
+        .is('archived_at', null)
         .order('is_accepted', { ascending: false })
         .order('likes_count', { ascending: false })
         .order('created_at', { ascending: true }),
@@ -753,6 +787,11 @@ router.get('/:id', async (req, res) => {
       question.viewer_has_liked = false
       question.viewer_is_asker = false
     }
+
+    question.answers_count = (answersResult.data || []).length
+    question.status = (answersResult.data || []).some((a) => a.is_accepted)
+      ? STATUS.ANSWERED
+      : STATUS.UNANSWERED
 
     return res.status(200).json({
       question: {
@@ -815,6 +854,7 @@ router.post('/:id/answer', auth, async (req, res) => {
       .from('questions')
       .select('id, user_id')
       .eq('id', questionId)
+      .is('archived_at', null)
       .maybeSingle()
 
     if (existsError) {
@@ -886,6 +926,7 @@ router.patch('/:id', auth, async (req, res) => {
       .from('questions')
       .select('id, user_id, title, body')
       .eq('id', questionId)
+      .is('archived_at', null)
       .maybeSingle()
 
     if (fetchError) {
@@ -933,10 +974,11 @@ router.patch('/:id', auth, async (req, res) => {
       patch.grade_level = String(grade_level).trim().slice(0, 50)
     }
 
-    const { data: updated, error: updateError } = await supabase
+    const { data: updated, error: updateError } = await supabaseAdmin
       .from('questions')
       .update(patch)
       .eq('id', questionId)
+      .is('archived_at', null)
       .select('id, title, body, subject_id, school_id, grade_level, status, created_at')
       .single()
 
@@ -954,8 +996,8 @@ router.patch('/:id', auth, async (req, res) => {
 
 // ---------- DELETE /api/questions/:id ----------
 //
-// Owner or admin only. Cascades clean up answers, question_likes,
-// answer_likes, question_tags (FK cascades verified 2026-08-06).
+// Owner or admin only. Soft-archives the question (and its answers stay
+// in place but are hidden) instead of destroying it.
 router.delete('/:id', auth, async (req, res) => {
   const questionId = parseInt(req.params.id)
   if (!questionId || Number.isNaN(questionId)) {
@@ -963,9 +1005,9 @@ router.delete('/:id', auth, async (req, res) => {
   }
 
   try {
-    const { data: question, error: fetchError } = await supabase
+    const { data: question, error: fetchError } = await supabaseAdmin
       .from('questions')
-      .select('id, user_id, title')
+      .select('id, user_id, archived_at')
       .eq('id', questionId)
       .maybeSingle()
 
@@ -973,24 +1015,25 @@ router.delete('/:id', auth, async (req, res) => {
       console.error('[questions] delete fetch error:', fetchError)
       return res.status(500).json({ message: 'Server error.' })
     }
-    if (!question) {
+    if (!question || question.archived_at) {
       return res.status(404).json({ message: 'Question not found.' })
     }
     if (question.user_id !== req.user.id && req.user.role !== 'admin') {
       return res.status(403).json({ message: 'You can only delete your own questions.' })
     }
 
-    const { error: deleteError } = await supabase
+    const { error: updateError } = await supabaseAdmin
       .from('questions')
-      .delete()
+      .update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
       .eq('id', questionId)
+      .is('archived_at', null)
 
-    if (deleteError) {
-      console.error('[questions] delete error:', deleteError)
-      return res.status(500).json({ message: 'Could not delete question.' })
+    if (updateError) {
+      console.error('[questions] archive error:', updateError)
+      return res.status(500).json({ message: 'Could not archive question.' })
     }
 
-    return res.status(200).json({ message: 'Question deleted.' })
+    return res.status(200).json({ message: 'Question archived.' })
   } catch (err) {
     console.error('[questions] DELETE error:', err)
     return res.status(500).json({ message: 'Server error.' })
@@ -1026,6 +1069,7 @@ router.post('/:id/report', auth, async (req, res) => {
       .from('questions')
       .select('id')
       .eq('id', questionId)
+      .is('archived_at', null)
       .maybeSingle()
 
     if (!exists) {
@@ -1092,6 +1136,7 @@ router.post('/:id/accept', auth, async (req, res) => {
       .from('questions')
       .select('id, user_id')
       .eq('id', questionId)
+      .is('archived_at', null)
       .maybeSingle()
 
     if (qError) {
@@ -1113,6 +1158,7 @@ router.post('/:id/accept', auth, async (req, res) => {
       .from('answers')
       .select('id, question_id, user_id')
       .eq('id', parseInt(answerId))
+      .is('archived_at', null)
       .maybeSingle()
 
     if (aError) {

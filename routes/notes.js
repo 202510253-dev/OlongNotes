@@ -75,6 +75,16 @@ async function toggleInteraction(req, res, { table, idField, denormColumn }) {
   const userId = req.user.id
 
   try {
+    const { data: noteCheck } = await supabase
+      .from('notes')
+      .select('id')
+      .eq('id', noteId)
+      .eq('status', STATUS.PUBLISHED)
+      .is('archived_at', null)
+      .maybeSingle()
+    if (!noteCheck) {
+      return res.status(404).json({ message: 'Note not found.' })
+    }
     const { data: existing } = await supabase
       .from(table)
       .select('id')
@@ -446,11 +456,12 @@ router.get('/', async (req, res) => {
         bookmarks_count,
         created_at,
         status,
-        users ( user_name ),
+        users!user_id ( user_name ),
         schools ( school_name ),
         subjects ( subject_name )
       `, { count: 'exact' })
       .eq('status', STATUS.PUBLISHED)
+      .is('archived_at', null)
       .order('created_at', { ascending: false })
       .range(pageOffset, pageOffset + pageLimit - 1)
 
@@ -522,12 +533,13 @@ router.get('/group/:groupId', async (req, res) => {
         bookmarks_count,
         created_at,
         status,
-        users ( user_name ),
+        users!user_id ( user_name ),
         schools ( school_name ),
         subjects ( subject_name )
       `)
             .eq('group_id', groupId)
             .eq('status', STATUS.PUBLISHED)
+            .is('archived_at', null)
             .order('created_at', { ascending: true })
 
         if (error) {
@@ -571,12 +583,13 @@ router.get('/:id', async (req, res) => {
         bookmarks_count,
         created_at,
         status,
-        users ( user_name ),
+        users!user_id ( user_name ),
         schools ( school_name ),
         subjects ( subject_name )
       `)
             .eq('id', parseInt(id))
             .eq('status', STATUS.PUBLISHED)
+            .is('archived_at', null)
             .single()
 
         if (error || !note) {
@@ -659,6 +672,7 @@ router.get('/:id/download', async (req, res) => {
             .select('id, file_url, download_count, status')
             .eq('id', noteId)
             .eq('status', STATUS.PUBLISHED)
+            .is('archived_at', null)
             .single()
 
         if (error || !note) {
@@ -676,14 +690,16 @@ router.get('/:id/download', async (req, res) => {
     }
 })
 
-// DELETE /api/notes/:id and owner or admin only
+// DELETE /api/notes/:id — owner or admin only. Soft-archives the note
+// (sets archived_at/archived_by) instead of destroying it. The note and
+// its file remain recoverable from the admin Archive tab.
 router.delete('/:id', auth, async (req, res) => {
   const noteId = parseInt(req.params.id)
 
   try {
     const { data: note, error: fetchError } = await supabaseAdmin
       .from('notes')
-      .select('id, user_id, file_url')
+      .select('id, user_id, archived_at')
       .eq('id', noteId)
       .maybeSingle()
 
@@ -691,7 +707,7 @@ router.delete('/:id', auth, async (req, res) => {
       console.error('[notes] DELETE /:id fetch error:', fetchError)
       return res.status(500).json({ message: 'Server error.' })
     }
-    if (!note) {
+    if (!note || note.archived_at) {
       return res.status(404).json({ message: 'Note not found.' })
     }
 
@@ -699,54 +715,28 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: 'You can only delete your own notes.' })
     }
 
-    // Clear note-referencing child rows first, then delete the note row.
-    const childrenCleared = await deleteNoteChildren(noteId, 'notes')
-    if (!childrenCleared) {
-      return res.status(500).json({ message: 'Could not delete note.' })
-    }
-
-    const { error: deleteError } = await supabaseAdmin
+    const { error: updateError } = await supabaseAdmin
       .from('notes')
-      .delete()
+      .update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
       .eq('id', noteId)
+      .is('archived_at', null)
 
-    if (deleteError) {
-      console.error('[notes] DELETE /:id delete error:', deleteError)
-      return res.status(500).json({ message: 'Could not delete note.' })
+    if (updateError) {
+      console.error('[notes] DELETE /:id archive error:', updateError)
+      return res.status(500).json({ message: 'Could not archive note.' })
     }
 
-    // FIX 5 — delete file from Storage after DB row is gone
-    if (note.file_url) {
-      const filePath = parseStoragePath(note.file_url)
-      if (filePath) {
-        const { error: storageError } = await supabaseAdmin.storage
-          .from('olongnotes')
-          .remove([filePath])
-        if (storageError) {
-          console.error('Storage delete error — file may be orphaned:', storageError)
-          console.error('Orphaned path:', filePath)
-        }
-      } else {
-        console.warn('Could not parse storage path from URL — file not deleted:', note.file_url)
-      }
-    }
-
-    // FIX 13 — activity log with error capture. Routed through
-    // `writeActivity` (uses supabaseAdmin/service role) so the row
-    // actually persists — the prior inline `supabase.from('activity_log')`
-    // insert was RLS-blocked because activity_log_insert requires
-    // auth.uid() which is not propagated to backend PostgREST.
     writeActivity(
       req.user.id,
       'note_deleted',
       noteId,
-      `Note ${noteId} deleted by ${req.user.role === 'admin' ? 'admin' : 'owner'}`
+      `Note ${noteId} archived by ${req.user.role === 'admin' ? 'admin' : 'owner'}`
     )
 
-    return res.status(200).json({ message: 'Note deleted successfully.' })
+    return res.status(200).json({ message: 'Note archived.' })
 
   } catch (err) {
-    console.error('Delete error:', err)
+    console.error('Archive error:', err)
     return res.status(500).json({ message: 'Server error.' })
   }
 })
@@ -761,6 +751,17 @@ router.post('/:id/report', auth, async (req, res) => {
   }
 
   try {
+    const { data: noteExists, error: noteCheckError } = await supabase
+      .from('notes')
+      .select('id')
+      .eq('id', noteId)
+      .eq('status', STATUS.PUBLISHED)
+      .is('archived_at', null)
+      .maybeSingle()
+    if (noteCheckError || !noteExists) {
+      return res.status(404).json({ message: 'Note not found.' })
+    }
+
     const { data: report, error } = await supabaseAdmin
       .from('reports')
       .insert({

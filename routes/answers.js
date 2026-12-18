@@ -68,11 +68,11 @@ router.post('/:id/report', auth, async (req, res) => {
   try {
     const { data: exists } = await supabase
       .from('answers')
-      .select('id')
+      .select('id, archived_at, questions ( archived_at )')
       .eq('id', answerId)
       .maybeSingle()
 
-    if (!exists) {
+    if (!exists || exists.archived_at || (exists.questions && exists.questions.archived_at)) {
       return res.status(404).json({ message: 'Answer not found.' })
     }
 
@@ -119,9 +119,9 @@ router.delete('/:id', auth, async (req, res) => {
   }
 
   try {
-    const { data: answer, error: aError } = await supabase
+    const { data: answer, error: aError } = await supabaseAdmin
       .from('answers')
-      .select('id, user_id, question_id')
+      .select('id, user_id, question_id, archived_at')
       .eq('id', answerId)
       .maybeSingle()
 
@@ -129,7 +129,7 @@ router.delete('/:id', auth, async (req, res) => {
       console.error('[answers] delete fetch error:', aError)
       return res.status(500).json({ message: 'Server error.' })
     }
-    if (!answer) {
+    if (!answer || answer.archived_at) {
       return res.status(404).json({ message: 'Answer not found.' })
     }
 
@@ -137,7 +137,7 @@ router.delete('/:id', auth, async (req, res) => {
     const isOwner = answer.user_id === req.user.id
     let isAsker = false
     if (!isOwner) {
-      const { data: parent } = await supabase
+      const { data: parent } = await supabaseAdmin
         .from('questions')
         .select('user_id')
         .eq('id', answer.question_id)
@@ -149,17 +149,18 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: 'You cannot delete this answer.' })
     }
 
-    const { error: deleteError } = await supabase
+    const { error: updateError } = await supabaseAdmin
       .from('answers')
-      .delete()
+      .update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
       .eq('id', answerId)
+      .is('archived_at', null)
 
-    if (deleteError) {
-      console.error('[answers] delete error:', deleteError)
-      return res.status(500).json({ message: 'Could not delete answer.' })
+    if (updateError) {
+      console.error('[answers] archive error:', updateError)
+      return res.status(500).json({ message: 'Could not archive answer.' })
     }
 
-    return res.status(200).json({ message: 'Answer deleted.' })
+    return res.status(200).json({ message: 'Answer archived.' })
   } catch (err) {
     console.error('[answers] DELETE error:', err)
     return res.status(500).json({ message: 'Server error.' })

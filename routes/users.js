@@ -41,7 +41,7 @@ const QUESTION_SELECT =
 
 const ANSWER_SELECT =
   'id, question_id, content, created_at, likes_count, is_accepted, ' +
-  'questions ( id, title, subjects ( subject_name ) )'
+  'questions!inner ( id, title, subjects ( subject_name ), archived_at )'
 
 const ALLOWED_GRADE_LEVELS = new Set([
   'Grade 7', 'Grade 8', 'Grade 9', 'Grade 10',
@@ -418,6 +418,7 @@ async function countPublishedNotes(userId) {
       .select('*', { count: 'exact', head: true })
       .eq('user_id', userId)
       .eq('status', NOTE_STATUS_PUBLISHED)
+      .is('archived_at', null)
     if (error) {
       console.error('[users] count(published notes) error:', error)
       return 0
@@ -431,12 +432,14 @@ async function countPublishedNotes(userId) {
 
 // Counts rows matching a filter. Returns 0 on error so a single
 // failed count never breaks the stats endpoint.
-async function safeCount(table, column, value) {
+async function safeCount(table, column, value, applyFilters) {
   try {
-    const { count, error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from(table)
       .select('*', { count: 'exact', head: true })
       .eq(column, value)
+    if (applyFilters) query = applyFilters(query)
+    const { count, error } = await query
     if (error) {
       console.error(`[users] count(${table}) error:`, error)
       return 0
@@ -453,13 +456,16 @@ async function safeCount(table, column, value) {
 // select the column. Capped at 1000 rows for safety — if a user ever
 // has more than 1000 notes the sum will be a partial; flagged in
 // the route comment for future work.)
-async function safeSum(table, sumColumn, filterColumn, filterValue) {
+async function safeSum(table, sumColumn, filterColumn, filterValue, applyFilters, selectColumns) {
   try {
-    const { data, error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from(table)
-      .select(sumColumn)
+      .select(selectColumns || sumColumn)
       .eq(filterColumn, filterValue)
+      .is('archived_at', null)
       .limit(1000)
+    if (applyFilters) query = applyFilters(query)
+    const { data, error } = await query
     if (error) {
       console.error(`[users] sum(${table}) error:`, error)
       return 0
@@ -602,6 +608,7 @@ router.get('/:id/notes', async (req, res) => {
       .select(NOTE_SELECT)
       .eq('user_id', userId)
       .eq('status', NOTE_STATUS_PUBLISHED)
+      .is('archived_at', null)
       .order('created_at', { ascending: false })
       .range(pageOffset, pageOffset + pageLimit - 1)
 
@@ -646,12 +653,26 @@ router.get('/:id/questions', async (req, res) => {
       .from('questions')
       .select(QUESTION_SELECT)
       .eq('user_id', userId)
+      .is('archived_at', null)
       .order('created_at', { ascending: false })
       .range(pageOffset, pageOffset + pageLimit - 1)
 
     if (error) {
       console.error('[users] GET /:id/questions error:', error)
       return res.status(500).json({ message: 'Could not fetch questions.' })
+    }
+
+    const ids = (rows || []).map((r) => r.id)
+    if (ids.length) {
+      const { data: ansRows } = await supabase.from('answers').select('question_id').is('archived_at', null).in('question_id', ids)
+      const counts = {}
+      for (const r of ansRows || []) counts[r.question_id] = (counts[r.question_id] || 0) + 1
+      const { data: acceptedRows } = await supabase.from('answers').select('question_id').eq('is_accepted', true).is('archived_at', null).in('question_id', ids)
+      const accepted = new Set((acceptedRows || []).map((r) => r.question_id))
+      for (const r of rows || []) {
+        r.answers_count = counts[r.id] || 0
+        r.status = accepted.has(r.id) ? 'answered' : 'unanswered'
+      }
     }
 
     return res.status(200).json({ questions: rows || [] })
@@ -664,9 +685,7 @@ router.get('/:id/questions', async (req, res) => {
 // ---------- GET /api/users/:id/answers ----------
 //
 // Public. Answers this user wrote, newest first. Body is truncated
-// at the server to 200 chars — the frontend never needs the full
-// body for the profile list and the truncation keeps the response
-// payload small.
+// at the server to 200 chars.
 router.get('/:id/answers', async (req, res) => {
   const userId = parseIdParam(req.params.id)
   if (!userId) {
@@ -680,7 +699,6 @@ router.get('/:id/answers', async (req, res) => {
   const pageOffset = parseInt(req.query.offset) || 0
 
   try {
-    // Private profile: other users see no answers.
     const [{ settings }, viewer] = await Promise.all([
       fetchUserSettings(userId),
       getViewer(req),
@@ -693,6 +711,8 @@ router.get('/:id/answers', async (req, res) => {
       .from('answers')
       .select(ANSWER_SELECT)
       .eq('user_id', userId)
+      .is('archived_at', null)
+      .is('questions.archived_at', null)
       .order('created_at', { ascending: false })
       .range(pageOffset, pageOffset + pageLimit - 1)
 
@@ -712,7 +732,7 @@ router.get('/:id/answers', async (req, res) => {
     return res.status(200).json({ answers: truncated })
   } catch (err) {
     console.error('[users] GET /:id/answers exception:', err)
-    return res.status(500).json({ message: 'Server error.' })
+    return res.status(500).json({ message: 'Could not fetch answers.' })
   }
 })
 
@@ -780,15 +800,15 @@ router.get('/:id/stats', async (req, res) => {
       safeCount('likes', 'user_id', userId),
       safeCount('question_likes', 'user_id', userId),
       safeCount('answer_likes', 'user_id', userId),
-      safeCount('bookmarks', 'user_id', userId),
-      safeCount('answers', 'user_id', userId),
-      safeCount('questions', 'user_id', userId),
+      supabaseAdmin.from('bookmarks').select('id, notes!inner(id)', { count: 'exact', head: true }).eq('user_id', userId).is('notes.archived_at', null).then(({ count, error }) => { if (error) { console.error('[users] bookmarks count error:', error); return 0 } return typeof count === 'number' ? count : 0 }),
+      supabaseAdmin.from('answers').select('id, questions!inner(id)', { count: 'exact', head: true }).eq('user_id', userId).is('archived_at', null).is('questions.archived_at', null).then(({ count, error }) => { if (error) { console.error('[users] answers count error:', error); return 0 } return typeof count === 'number' ? count : 0 }),
+      safeCount('questions', 'user_id', userId, (q) => q.is('archived_at', null)),
       // Received-likes aggregation — same denormalized-column sum
       // pattern as downloads, so likes_received never double-counts
       // (each contribution contributes its own likes_count once).
       safeSum('notes', 'likes_count', 'user_id', userId),
       safeSum('questions', 'likes_count', 'user_id', userId),
-      safeSum('answers', 'likes_count', 'user_id', userId),
+      safeSum('answers', 'likes_count', 'user_id', userId, (q) => q.is('questions.archived_at', null), 'likes_count, questions!inner(archived_at)'),
     ])
 
     return res.status(200).json({
@@ -869,13 +889,12 @@ router.get('/:id/activities', async (req, res) => {
     // block the anon client (see routes/activities.js:27-37 for the long
     // version of the same note). Public profiles are intentionally
     // readable by anyone.
-    const { data: logRows, error: logError, count } = await supabaseAdmin
+    const { data: logRows, error: logError } = await supabaseAdmin
       .from('activity_log')
-      .select('id, activity_type, target_id, created_at', { count: 'exact' })
+      .select('id, activity_type, target_id, created_at')
       .eq('user_id', userId)
       .eq('target_type', 'note')
       .order('created_at', { ascending: false })
-      .range(pageOffset, pageOffset + pageLimit - 1)
 
     if (logError) {
       console.error('[users] GET /:id/activities log error:', logError)
@@ -896,14 +915,20 @@ router.get('/:id/activities', async (req, res) => {
     if (noteIds.length > 0) {
       const { data: notesData, error: notesError } = await supabaseAdmin
         .from('notes')
-        .select('id, title, subjects ( subject_name ), schools ( school_name )')
+        .select('id, title, subjects ( subject_name ), schools ( school_name ), archived_at')
         .in('id', noteIds)
       if (!notesError) {
         for (const n of notesData || []) notesById[n.id] = n
       }
     }
 
-    const rows = (logRows || []).map((row) => {
+    const visibleLogRows = (logRows || []).filter((row) => {
+      const note = notesById[row.target_id]
+      return note && !note.archived_at
+    })
+    const total = visibleLogRows.length
+    const pagedLogRows = visibleLogRows.slice(pageOffset, pageOffset + pageLimit)
+    const rows = pagedLogRows.map((row) => {
       const note = notesById[row.target_id] || null
       return {
         id: row.id,
@@ -916,7 +941,6 @@ router.get('/:id/activities', async (req, res) => {
       }
     })
 
-    const total = typeof count === 'number' ? count : rows.length
     return res.status(200).json({
       activities: rows,
       pagination: {
@@ -1144,10 +1168,10 @@ router.get('/me/export', auth, async (req, res) => {
     const [profileRes, notesRes, questionsRes, answersRes, bookmarksRes, foldersRes, activityRes] =
       await Promise.all([
         supabase.from('users').select(PROFILE_SELECT).eq('id', uid).maybeSingle(),
-        supabase.from('notes').select('id, title, annotation, subject_id, grade_level, file_type, file_size, download_count, view_count, likes_count, bookmarks_count, status, created_at, updated_at').eq('user_id', uid).order('created_at', { ascending: false }),
-        supabase.from('questions').select('id, title, body, status, grade_level, created_at, likes_count, answers_count').eq('user_id', uid).order('created_at', { ascending: false }),
-        supabase.from('answers').select('id, question_id, content, created_at, likes_count, is_accepted').eq('user_id', uid).order('created_at', { ascending: false }),
-        supabaseAdmin.from('bookmarks').select('id, note_id, created_at').eq('user_id', uid).order('created_at', { ascending: false }),
+        supabase.from('notes').select('id, title, annotation, subject_id, grade_level, file_type, file_size, download_count, view_count, likes_count, bookmarks_count, status, created_at, updated_at').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
+        supabase.from('questions').select('id, title, body, status, grade_level, created_at, likes_count, answers_count').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
+        supabase.from('answers').select('id, question_id, content, created_at, likes_count, is_accepted, questions!inner(archived_at)').eq('user_id', uid).is('archived_at', null).is('questions.archived_at', null).order('created_at', { ascending: false }),
+        supabaseAdmin.from('bookmarks').select('id, note_id, created_at, notes!inner(archived_at)').eq('user_id', uid).is('notes.archived_at', null).order('created_at', { ascending: false }),
         supabaseAdmin.from('folders').select('id, folder_name, created_at').eq('user_id', uid).order('created_at', { ascending: false }),
         supabaseAdmin.from('activity_log').select('id, activity_type, target_type, target_id, created_at').eq('user_id', uid).eq('target_type', 'note').order('created_at', { ascending: false }).limit(500),
       ])
@@ -1163,7 +1187,7 @@ router.get('/me/export', auth, async (req, res) => {
       settings,
       notes: notesRes.data || [],
       questions: questionsRes.data || [],
-      answers: answersRes.data || [],
+      answers: (answersRes.data || []).map(({ questions, ...a }) => a),
       bookmarks: (bookmarksRes.data || []).map((b) => ({ id: b.id, note_id: b.note_id, created_at: b.created_at })),
       folders: foldersRes.data || [],
       activities: activityRes.data || [],
@@ -1194,67 +1218,34 @@ router.get('/me/export', auth, async (req, res) => {
 // it. Do NOT leak the service-role key to the frontend.
 
 // ---------- GET /api/users/me/bookmarks ----------
-//
-// Auth required. Returns the notes the signed-in user has bookmarked,
-// newest bookmark first, shaped like the notes list endpoint
-// (routes/notes.js GET /) so the frontend reuses the same list markup.
-//
-// Returns { bookmarks: [...] }.
+// Auth required. Notes the signed-in user bookmarked, excluding archived notes.
 router.get('/me/bookmarks', auth, async (req, res) => {
-  const pageLimit = Math.min(parseInt(req.query.limit) || 50, 100)
-  const pageOffset = parseInt(req.query.offset) || 0
-
+  const limit = Math.min(parseInt(req.query.limit) || 50, 100)
+  const offset = Math.max(parseInt(req.query.offset) || 0, 0)
   try {
-    // Because RLS is bypassed (service role), scope manually to the
-    // authenticated user. Join bookmarks -> notes for the note detail.
     const { data: rows, error, count } = await supabaseAdmin
       .from('bookmarks')
-      .select(`
-        id,
-        note_id,
-        created_at,
-        notes (
-          id,
-          title,
-          annotation,
-          file_url,
-          file_type,
-          file_size,
-          grade_level,
-          group_id,
-          download_count,
-          view_count,
-          likes_count,
-          bookmarks_count,
-          created_at,
-          status,
-          users ( user_name ),
-          schools ( school_name ),
-          subjects ( subject_name )
-        )
-      `, { count: 'exact' })
+      .select('id, created_at, notes!inner ( id, title, subject_id, grade_level, created_at, updated_at, file_type, annotation, subjects ( subject_name ), schools ( school_name ), archived_at )', { count: 'exact' })
       .eq('user_id', req.user.id)
+      .is('notes.archived_at', null)
       .order('created_at', { ascending: false })
-      .range(pageOffset, pageOffset + pageLimit - 1)
+      .range(offset, offset + limit - 1)
 
     if (error) {
       console.error('[users] GET /me/bookmarks error:', error)
       return res.status(500).json({ message: 'Could not fetch bookmarks.' })
     }
 
-    // Flatten the embed so each bookmark carries the note fields directly
-    // (with the FOReach note's joined users/schools/subjects intact). The
-    // frontend iterates the list as notes.
     const bookmarks = (rows || []).map((row) => ({
       id: row.id,
       bookmarked_at: row.created_at,
       ...(row.notes || {}),
     }))
 
-    return res.status(200).json({ bookmarks })
+    return res.status(200).json({ bookmarks, pagination: { total: typeof count === 'number' ? count : bookmarks.length, limit, offset, has_more: offset + limit < (typeof count === 'number' ? count : bookmarks.length) } })
   } catch (err) {
     console.error('[users] GET /me/bookmarks exception:', err)
-    return res.status(500).json({ message: 'Server error.' })
+    return res.status(500).json({ message: 'Could not fetch bookmarks.' })
   }
 })
 
@@ -1292,7 +1283,7 @@ router.get('/me/folders', auth, async (req, res) => {
       const folderIds = folderList.map((f) => f.id)
       const { data: items, error: itemsError } = await supabaseAdmin
         .from('folder_items')
-        .select('folder_id')
+        .select('folder_id, notes ( archived_at )')
         .in('folder_id', folderIds)
 
       if (itemsError) {
@@ -1302,7 +1293,7 @@ router.get('/me/folders', auth, async (req, res) => {
 
       // Tally counts in JS — one pass, no per-folder round-trip.
       for (const it of items || []) {
-        if (it.folder_id != null) {
+        if (it.folder_id != null && !(it.notes && it.notes.archived_at)) {
           countsByFolder[it.folder_id] = (countsByFolder[it.folder_id] || 0) + 1
         }
       }

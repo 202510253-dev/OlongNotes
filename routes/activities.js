@@ -147,7 +147,6 @@ router.get('/', async (req, res) => {
       .eq('user_id', req.user.id)
       .eq('target_type', 'note')
       .order('created_at', { ascending: false })
-      .range(pageOffset, pageOffset + pageLimit - 1)
 
     if (type) logQuery = logQuery.eq('activity_type', type)
 
@@ -174,7 +173,7 @@ router.get('/', async (req, res) => {
     if (noteIds.length > 0) {
       const { data: notesData, error: notesError } = await supabaseAdmin
         .from('notes')
-        .select('id, title, subjects ( subject_name ), schools ( school_name )')
+        .select('id, title, subjects ( subject_name ), schools ( school_name ), archived_at')
         .in('id', noteIds)
 
       if (notesError) {
@@ -189,7 +188,13 @@ router.get('/', async (req, res) => {
       }
     }
 
-    const rows = (logRows || []).map((row) => {
+    const visibleLogRows = (logRows || []).filter((row) => {
+      const note = notesById[row.target_id]
+      return note && !note.archived_at
+    })
+    const totalVisible = visibleLogRows.length
+    const pagedLogRows = visibleLogRows.slice(pageOffset, pageOffset + pageLimit)
+    const rows = pagedLogRows.map((row) => {
       const note = notesById[row.target_id] || null
       return {
         id: row.id,
@@ -206,10 +211,10 @@ router.get('/', async (req, res) => {
       return res.status(200).json({
         activities: rows,
         pagination: {
-          total: count,
+          total: totalVisible,
           limit: pageLimit,
           offset: pageOffset,
-          has_more: pageOffset + pageLimit < count,
+          has_more: pageOffset + pageLimit < totalVisible,
         },
       })
     }

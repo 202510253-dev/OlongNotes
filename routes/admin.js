@@ -165,16 +165,18 @@ function embeddedValue(embed, key) {
 // Reads created_at values at/after startIso in 1,000-row pages. Throws on a
 // query error or when the safety cap is reached so the route returns 500
 // instead of a silently truncated series.
-async function fetchCreatedSince(table, startIso) {
+async function fetchCreatedSince(table, startIso, applyFilters, selectColumns) {
   const rows = []
   let from = 0
   for (;;) {
-    const { data, error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from(table)
-      .select('created_at')
+      .select(selectColumns || 'created_at')
       .gte('created_at', startIso)
       .order('created_at', { ascending: true })
       .range(from, from + STATS_PAGE_SIZE - 1)
+    if (applyFilters) query = applyFilters(query)
+    const { data, error } = await query
     if (error) {
       console.error(`[admin] stats series (${table}) failed:`, error)
       throw error
@@ -199,6 +201,7 @@ async function fetchPublishedNoteMetrics() {
       .from('notes')
       .select('subject_id, view_count, download_count, likes_count, bookmarks_count, subjects ( subject_name )')
       .eq('status', 'published')
+      .is('archived_at', null)
       .order('id', { ascending: true })
       .range(from, from + STATS_PAGE_SIZE - 1)
     if (error) {
@@ -217,12 +220,14 @@ async function fetchPublishedNoteMetrics() {
 }
 
 async function oldestPendingAt(table) {
-  const { data, error } = await supabaseAdmin
+  let query = supabaseAdmin
     .from(table)
     .select('created_at')
     .eq('status', 'pending')
     .order('created_at', { ascending: true })
     .limit(1)
+  if (table === 'notes') query = query.is('archived_at', null)
+  const { data, error } = await query
   if (error) {
     console.error(`[admin] stats oldest pending (${table}) failed:`, error)
     throw error
@@ -292,11 +297,14 @@ router.get('/stats', async (req, res) => {
       countRows('users', (q) => q.eq('role', 'limited')),
       countRows('users', (q) => q.eq('role', 'verified')),
       countRows('users', (q) => q.eq('role', 'admin')),
-      countRows('notes', (q) => q.eq('status', 'published')),
-      countRows('notes', (q) => q.eq('status', 'pending')),
-      countRows('notes', (q) => q.eq('status', 'rejected')),
-      countRows('questions'),
-      countRows('answers'),
+      countRows('notes', (q) => q.eq('status', 'published').is('archived_at', null)),
+      countRows('notes', (q) => q.eq('status', 'pending').is('archived_at', null)),
+      countRows('notes', (q) => q.eq('status', 'rejected').is('archived_at', null)),
+      countRows('questions', (q) => q.is('archived_at', null)),
+      supabaseAdmin.from('answers').select('id, questions!inner(id)', { count: 'exact', head: true }).is('archived_at', null).is('questions.archived_at', null).then(({ count, error }) => {
+        if (error) throw error
+        return typeof count === 'number' ? count : 0
+      }),
       countRows('reports', (q) => q.eq('status', 'pending')),
       countRows('reports', (q) => q.eq('status', 'resolved')),
       countRows('reports', (q) => q.eq('status', 'dismissed')),
@@ -309,14 +317,15 @@ router.get('/stats', async (req, res) => {
       oldestPendingAt('reports'),
       fetchPublishedNoteMetrics(),
       fetchCreatedSince('users', startIso),
-      fetchCreatedSince('notes', startIso),
-      fetchCreatedSince('questions', startIso),
-      fetchCreatedSince('answers', startIso),
+      fetchCreatedSince('notes', startIso, (q) => q.is('archived_at', null)),
+      fetchCreatedSince('questions', startIso, (q) => q.is('archived_at', null)),
+      fetchCreatedSince('answers', startIso, (q) => q.is('archived_at', null).is('questions.archived_at', null), 'created_at, questions!inner(archived_at)'),
       fetchCreatedSince('reports', startIso),
       supabaseAdmin
         .from('notes')
-        .select('id, title, view_count, download_count, likes_count, bookmarks_count, users ( user_name )')
+        .select('id, title, view_count, download_count, likes_count, bookmarks_count, users!user_id ( user_name )')
         .eq('status', 'published')
+        .is('archived_at', null)
         .order('view_count', { ascending: false })
         .order('download_count', { ascending: false })
         .order('id', { ascending: false })
@@ -460,7 +469,7 @@ router.get('/notes', async (req, res) => {
         user_id,
         subject_id,
         school_id,
-        users ( user_name ),
+        users!user_id ( user_name ),
         schools ( school_name ),
         subjects ( subject_name )
       `, { count: 'exact' })
@@ -468,15 +477,16 @@ router.get('/notes', async (req, res) => {
       .range(offset, offset + limit - 1)
 
     if (status !== 'all') query = query.eq('status', status)
+    query = query.is('archived_at', null)
     if (q) query = query.ilike('title', likePattern(q))
 
     const [{ data: notes, error, count }, counts] = await Promise.all([
       query,
       Promise.all([
-        countRows('notes', (c) => c.eq('status', 'pending')),
-        countRows('notes', (c) => c.eq('status', 'published')),
-        countRows('notes', (c) => c.eq('status', 'rejected')),
-        countRows('notes'),
+        countRows('notes', (c) => c.eq('status', 'pending').is('archived_at', null)),
+        countRows('notes', (c) => c.eq('status', 'published').is('archived_at', null)),
+        countRows('notes', (c) => c.eq('status', 'rejected').is('archived_at', null)),
+        countRows('notes', (c) => c.is('archived_at', null)),
       ]),
     ])
 
@@ -548,79 +558,6 @@ router.patch('/notes/:id/status', async (req, res) => {
   }
 })
 
-// ---------- DELETE /api/admin/notes/:id ----------
-// Deletes child rows (likes, bookmarks, folder_items), then the notes row,
-// then the storage file. Same flow as the owner delete route in
-// routes/notes.js (row first, then storage cleanup).
-router.delete('/notes/:id', async (req, res) => {
-  const noteId = parseId(req.params.id)
-  if (!noteId) return res.status(400).json({ message: 'Invalid note id.' })
-
-  try {
-    const { data: note, error: fetchError } = await supabaseAdmin
-      .from('notes')
-      .select('id, file_url')
-      .eq('id', noteId)
-      .maybeSingle()
-
-    if (fetchError) {
-      console.error('[admin] DELETE /notes/:id fetch error:', fetchError)
-      return res.status(500).json({ message: 'Server error.' })
-    }
-    if (!note) return res.status(404).json({ message: 'Note not found.' })
-
-    const childrenCleared = await deleteNoteChildren(noteId, 'admin')
-    if (!childrenCleared) {
-      return res.status(500).json({ message: 'Could not delete note.' })
-    }
-
-    const { error: deleteError } = await supabaseAdmin
-      .from('notes')
-      .delete()
-      .eq('id', noteId)
-
-    if (deleteError) {
-      console.error('[admin] DELETE /notes/:id delete error:', deleteError)
-      return res.status(500).json({ message: 'Could not delete note.' })
-    }
-
-    let storageCleanup = true
-    if (note.file_url) {
-      const filePath = parseStoragePath(note.file_url)
-      if (filePath) {
-        const { error: storageError } = await supabaseAdmin.storage
-          .from('olongnotes')
-          .remove([filePath])
-        if (storageError) {
-          console.error('[admin] Storage delete error — file may be orphaned:', storageError)
-          console.error('[admin] Orphaned path:', filePath)
-          storageCleanup = false
-        }
-      } else {
-        console.warn('[admin] Could not parse storage path from URL — file not deleted:', note.file_url)
-        storageCleanup = false
-      }
-    }
-
-    writeActivity(
-      req.user.id,
-      'note_deleted',
-      noteId,
-      `Note ${noteId} deleted by admin`
-    )
-
-    return res.status(200).json({
-      message: storageCleanup
-        ? 'Note deleted successfully.'
-        : 'Note deleted, but the stored file could not be removed. Check the server log.',
-      storage_cleanup: storageCleanup,
-    })
-  } catch (err) {
-    console.error('[admin] DELETE /notes/:id exception:', err)
-    return res.status(500).json({ message: 'Server error.' })
-  }
-})
-
 // ---------- GET /api/admin/reports ----------
 // status: pending (default) | resolved | dismissed | all
 // target_type: note | question | answer (optional)
@@ -681,13 +618,13 @@ router.get('/reports', async (req, res) => {
         ? supabaseAdmin.from('users').select('id, user_name').in('id', [...reporterIds])
         : Promise.resolve({ data: [], error: null }),
       noteIds.size
-        ? supabaseAdmin.from('notes').select('id, title').in('id', [...noteIds])
+        ? supabaseAdmin.from('notes').select('id, title, archived_at').in('id', [...noteIds])
         : Promise.resolve({ data: [], error: null }),
       questionIds.size
-        ? supabaseAdmin.from('questions').select('id, title').in('id', [...questionIds])
+        ? supabaseAdmin.from('questions').select('id, title, archived_at').in('id', [...questionIds])
         : Promise.resolve({ data: [], error: null }),
       answerIds.size
-        ? supabaseAdmin.from('answers').select('id, question_id, content').in('id', [...answerIds])
+        ? supabaseAdmin.from('answers').select('id, question_id, content, archived_at').in('id', [...answerIds])
         : Promise.resolve({ data: [], error: null }),
     ])
 
@@ -700,6 +637,20 @@ router.get('/reports', async (req, res) => {
       if (result.error) {
         console.error(`[admin] GET /reports hydration (${label}) error:`, result.error)
         return res.status(500).json({ message: 'Could not load report targets.' })
+      }
+    }
+
+    // Parent questions for answer targets (archived labels).
+    if (answerIds.size) {
+      const parentIds = new Set((answersRes.data || []).map((a) => a.question_id).filter((x) => x != null))
+      if (parentIds.size) {
+        const { data: parentQs } = await supabaseAdmin
+          .from('questions')
+          .select('id, title, archived_at')
+          .in('id', [...parentIds])
+        for (const q of parentQs || []) {
+          if (!questionsById[q.id]) questionsById[q.id] = q
+        }
       }
     }
 
@@ -722,11 +673,11 @@ router.get('/reports', async (req, res) => {
       if (r.target_id != null) {
         if (r.target_type === 'note') {
           const note = notesById[r.target_id]
-          if (note) target = { type: 'note', id: note.id, title: note.title || '' }
+          if (note) target = { type: 'note', id: note.id, title: note.title || '', archived: !!note.archived_at }
         } else if (r.target_type === 'question') {
           const question = questionsById[r.target_id]
           if (question) {
-            target = { type: 'question', id: question.id, question_id: question.id, title: question.title || '' }
+            target = { type: 'question', id: question.id, question_id: question.id, title: question.title || '', archived: !!question.archived_at }
           }
         } else if (r.target_type === 'answer') {
           const answer = answersById[r.target_id]
@@ -735,11 +686,13 @@ router.get('/reports', async (req, res) => {
             const preview = content.length > ANSWER_PREVIEW_LENGTH
               ? content.slice(0, ANSWER_PREVIEW_LENGTH) + '…'
               : content
+            const parentQ = questionsById[answer.question_id]
             target = {
               type: 'answer',
               id: answer.id,
               question_id: answer.question_id,
               content_preview: preview,
+              archived: !!answer.archived_at || !!(parentQ && parentQ.archived_at),
             }
           }
         }
@@ -1080,5 +1033,424 @@ router.post('/notes/backfill-inline', async (req, res) => {
   }
   res.json({ summary, results })
 })
+
+
+// ---------- PATCH /api/admin/notes/:id/archive ----------
+router.patch('/notes/:id/archive', async (req, res) => {
+  const noteId = parseId(req.params.id)
+  if (!noteId) return res.status(400).json({ message: 'Invalid note id.' })
+  try {
+    const { data: note, error: fetchError } = await supabaseAdmin
+      .from('notes').select('id, archived_at').eq('id', noteId).maybeSingle()
+    if (fetchError) { console.error('[admin] PATCH /notes/:id/archive fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+    if (!note) return res.status(404).json({ message: 'Note not found.' })
+    if (note.archived_at) return res.status(400).json({ message: 'Note is already archived.' })
+    const { error: updateError } = await supabaseAdmin
+      .from('notes').update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
+      .eq('id', noteId).is('archived_at', null)
+    if (updateError) { console.error('[admin] PATCH /notes/:id/archive update error:', updateError); return res.status(500).json({ message: 'Could not archive note.' }) }
+    writeActivity(req.user.id, 'note_deleted', noteId, `Note ${noteId} archived by admin`)
+    return res.status(200).json({ message: 'Note archived.' })
+  } catch (err) {
+    console.error('[admin] PATCH /notes/:id/archive exception:', err)
+    return res.status(500).json({ message: 'Server error.' })
+  }
+})
+
+// ---------- PATCH /api/admin/questions/:id/archive ----------
+router.patch('/questions/:id/archive', async (req, res) => {
+  const questionId = parseId(req.params.id)
+  if (!questionId) return res.status(400).json({ message: 'Invalid question id.' })
+  try {
+    const { data: question, error: fetchError } = await supabaseAdmin
+      .from('questions').select('id, archived_at').eq('id', questionId).maybeSingle()
+    if (fetchError) { console.error('[admin] PATCH /questions/:id/archive fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+    if (!question) return res.status(404).json({ message: 'Question not found.' })
+    if (question.archived_at) return res.status(400).json({ message: 'Question is already archived.' })
+    const { error: updateError } = await supabaseAdmin
+      .from('questions').update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
+      .eq('id', questionId).is('archived_at', null)
+    if (updateError) { console.error('[admin] PATCH /questions/:id/archive update error:', updateError); return res.status(500).json({ message: 'Could not archive question.' }) }
+    return res.status(200).json({ message: 'Question archived.' })
+  } catch (err) {
+    console.error('[admin] PATCH /questions/:id/archive exception:', err)
+    return res.status(500).json({ message: 'Server error.' })
+  }
+})
+
+// ---------- PATCH /api/admin/answers/:id/archive ----------
+router.patch('/answers/:id/archive', async (req, res) => {
+  const answerId = parseId(req.params.id)
+  if (!answerId) return res.status(400).json({ message: 'Invalid answer id.' })
+  try {
+    const { data: answer, error: fetchError } = await supabaseAdmin
+      .from('answers').select('id, archived_at').eq('id', answerId).maybeSingle()
+    if (fetchError) { console.error('[admin] PATCH /answers/:id/archive fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+    if (!answer) return res.status(404).json({ message: 'Answer not found.' })
+    if (answer.archived_at) return res.status(400).json({ message: 'Answer is already archived.' })
+    const { error: updateError } = await supabaseAdmin
+      .from('answers').update({ archived_at: new Date().toISOString(), archived_by: req.user.id })
+      .eq('id', answerId).is('archived_at', null)
+    if (updateError) { console.error('[admin] PATCH /answers/:id/archive update error:', updateError); return res.status(500).json({ message: 'Could not archive answer.' }) }
+    return res.status(200).json({ message: 'Answer archived.' })
+  } catch (err) {
+    console.error('[admin] PATCH /answers/:id/archive exception:', err)
+    return res.status(500).json({ message: 'Server error.' })
+  }
+})
+
+// ---------- GET /api/admin/archive ----------
+router.get('/archive', async (req, res) => {
+  const type = String(req.query.type || 'all').toLowerCase()
+  if (!['all', 'note', 'question', 'answer'].includes(type)) {
+    return res.status(400).json({ message: 'Invalid type. Must be one of: all, note, question, answer.' })
+  }
+  const q = capQ(req.query.q)
+  const { limit, offset } = parsePagination(req.query)
+  try {
+    const [noteCount, questionCount, answerCount] = await Promise.all([
+      countRows('notes', (c) => c.not('archived_at', 'is', null)),
+      countRows('questions', (c) => c.not('archived_at', 'is', null)),
+      countRows('answers', (c) => c.not('archived_at', 'is', null)),
+    ])
+    const counts = { all: noteCount + questionCount + answerCount, note: noteCount, question: questionCount, answer: answerCount }
+
+    const archivedByIds = new Set()
+    let rawItems = []
+
+    async function mapNote(n) {
+      const item = { type: 'note', id: n.id, title: n.title || '', excerpt: n.annotation || '', author: (n.users && n.users.user_name) || 'Unknown',
+        archived_at: n.archived_at, archived_by_id: n.archived_by, context: { status: n.status, has_file: !!n.file_url } }
+      if (n.archived_by != null) archivedByIds.add(n.archived_by)
+      return item
+    }
+    async function mapQuestion(qrow) {
+      const item = { type: 'question', id: qrow.id, title: qrow.title || '', excerpt: (qrow.body || '').slice(0, ANSWER_PREVIEW_LENGTH), author: (qrow.users && qrow.users.user_name) || 'Unknown',
+        archived_at: qrow.archived_at, archived_by_id: qrow.archived_by, context: { status: qrow.status } }
+      if (qrow.archived_by != null) archivedByIds.add(qrow.archived_by)
+      return item
+    }
+    async function mapAnswer(a) {
+      const content = typeof a.content === 'string' ? a.content : ''
+      const item = { type: 'answer', id: a.id, title: content.slice(0, ANSWER_PREVIEW_LENGTH) + (content.length > ANSWER_PREVIEW_LENGTH ? '�' : ''),
+        excerpt: content.slice(0, ANSWER_PREVIEW_LENGTH), author: (a.users && a.users.user_name) || 'Unknown',
+        archived_at: a.archived_at, archived_by_id: a.archived_by,
+        context: { question_id: a.question_id, question_title: (a.questions && a.questions.title) || '', question_archived: !!(a.questions && a.questions.archived_at),
+          is_accepted: !!a.is_accepted, likes_count: a.likes_count || 0 } }
+      if (a.archived_by != null) archivedByIds.add(a.archived_by)
+      return item
+    }
+
+    // Pre-resolve user/question ids for search so PostgREST .or() never
+    // references embedded columns.
+    let matchingUserIds = []
+    let matchingQuestionIds = []
+    if (q) {
+      const { data: users } = await supabaseAdmin.from('users').select('id').ilike('user_name', likePattern(q))
+      matchingUserIds = (users || []).map((u) => u.id)
+      if (type === 'all' || type === 'answer') {
+        const { data: qs } = await supabaseAdmin.from('questions').select('id').ilike('title', likePattern(q))
+        matchingQuestionIds = (qs || []).map((x) => x.id)
+      }
+    }
+
+    function noteBranches() {
+      const branches = ['title.ilike.' + orLikeValue(q), 'annotation.ilike.' + orLikeValue(q)]
+      if (matchingUserIds.length) branches.push('user_id.in.(' + matchingUserIds.join(',') + ')')
+      return branches.join(',')
+    }
+    function questionBranches() {
+      const branches = ['title.ilike.' + orLikeValue(q), 'body.ilike.' + orLikeValue(q)]
+      if (matchingUserIds.length) branches.push('user_id.in.(' + matchingUserIds.join(',') + ')')
+      return branches.join(',')
+    }
+    function answerBranches() {
+      const branches = ['content.ilike.' + orLikeValue(q)]
+      if (matchingUserIds.length) branches.push('user_id.in.(' + matchingUserIds.join(',') + ')')
+      if (matchingQuestionIds.length) branches.push('question_id.in.(' + matchingQuestionIds.join(',') + ')')
+      return branches.join(',')
+    }
+
+    let total = 0
+    if (type === 'note' || type === 'all') {
+      let query = supabaseAdmin.from('notes').select('id, title, annotation, file_url, status, user_id, archived_at, archived_by, users!user_id ( user_name )', { count: 'exact' })
+        .not('archived_at', 'is', null).order('archived_at', { ascending: false })
+      if (q) query = query.or(noteBranches())
+      if (type !== 'all') {
+        query = query.range(offset, offset + limit - 1)
+        const { count: c, data, error } = await query
+        if (error) throw error
+        total = typeof c === 'number' ? c : (data || []).length
+        for (const n of data || []) rawItems.push(await mapNote(n))
+      } else {
+        const { data, error } = await query
+        if (error) throw error
+        for (const n of data || []) {
+          const item = await mapNote(n)
+          rawItems.push(item)
+        }
+      }
+    }
+    if (type === 'question' || type === 'all') {
+      let query = supabaseAdmin.from('questions').select('id, title, body, status, user_id, archived_at, archived_by, users!user_id ( user_name )', { count: 'exact' })
+        .not('archived_at', 'is', null).order('archived_at', { ascending: false })
+      if (q) query = query.or(questionBranches())
+      if (type !== 'all') {
+        query = query.range(offset, offset + limit - 1)
+        const { count: c, data, error } = await query
+        if (error) throw error
+        total = typeof c === 'number' ? c : (data || []).length
+        for (const qrow of data || []) rawItems.push(await mapQuestion(qrow))
+      } else {
+        const { data, error } = await query
+        if (error) throw error
+        for (const qrow of data || []) rawItems.push(await mapQuestion(qrow))
+      }
+    }
+    if (type === 'answer' || type === 'all') {
+      let query = supabaseAdmin.from('answers').select('id, content, user_id, question_id, is_accepted, likes_count, archived_at, archived_by, users!user_id ( user_name ), questions ( id, title, archived_at )', { count: 'exact' })
+        .not('archived_at', 'is', null).order('archived_at', { ascending: false })
+      if (q) query = query.or(answerBranches())
+      if (type !== 'all') {
+        query = query.range(offset, offset + limit - 1)
+        const { count: c, data, error } = await query
+        if (error) throw error
+        total = typeof c === 'number' ? c : (data || []).length
+        for (const a of data || []) rawItems.push(await mapAnswer(a))
+      } else {
+        const { data, error } = await query
+        if (error) throw error
+        for (const a of data || []) rawItems.push(await mapAnswer(a))
+      }
+    }
+
+    let archivedByMap = {}
+    if (archivedByIds.size) {
+      const { data: users } = await supabaseAdmin.from('users').select('id, user_name').in('id', [...archivedByIds])
+      for (const u of users || []) archivedByMap[u.id] = u.user_name
+    }
+    for (const item of rawItems) {
+      item.archived_by = item.archived_by_id ? { id: item.archived_by_id, user_name: archivedByMap[item.archived_by_id] || 'Unknown' } : null
+      delete item.archived_by_id
+    }
+    rawItems.sort((a, b) => new Date(b.archived_at) - new Date(a.archived_at))
+
+    if (type === 'all') {
+      total = rawItems.length
+      rawItems = rawItems.slice(offset, offset + limit)
+    }
+
+    return res.status(200).json({ items: rawItems, pagination: pagination(total, limit, offset), counts })
+  } catch (err) {
+    console.error('[admin] GET /archive error:', err)
+    return res.status(500).json({ message: 'Could not fetch archive.' })
+  }
+})
+
+// ---------- POST /api/admin/archive/:type/:id/restore ----------
+router.post('/archive/:type/:id/restore', async (req, res) => {
+  const type = String(req.params.type || '').toLowerCase()
+  if (!['note', 'question', 'answer'].includes(type)) return res.status(400).json({ message: 'Invalid type.' })
+  const id = parseId(req.params.id)
+  if (!id) return res.status(400).json({ message: 'Invalid id.' })
+  const table = type === 'note' ? 'notes' : type === 'question' ? 'questions' : 'answers'
+  try {
+    const selectCols = type === 'answer' ? 'id, archived_at, question_id' : 'id, archived_at'
+    const { data: row, error: fetchError } = await supabaseAdmin.from(table).select(selectCols).eq('id', id).maybeSingle()
+    if (fetchError) { console.error('[admin] restore fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+    if (!row || !row.archived_at) return res.status(404).json({ message: 'Archived item not found.' })
+    if (type === 'answer') {
+      const { data: parent, error: parentError } = await supabaseAdmin.from('questions').select('archived_at').eq('id', row.question_id).maybeSingle()
+      if (parentError) { console.error('[admin] restore parent fetch error:', parentError); return res.status(500).json({ message: 'Server error.' }) }
+      if (!parent) {
+        return res.status(404).json({ message: 'Cannot restore this answer because its question no longer exists.' })
+      }
+      if (parent.archived_at) {
+        return res.status(409).json({ message: 'Cannot restore this answer until its question is restored.' })
+      }
+    }
+    const { data: updated, error: updateError } = await supabaseAdmin.from(table).update({ archived_at: null, archived_by: null }).eq('id', id).not('archived_at', 'is', null).select('id')
+    if (updateError) { console.error('[admin] restore update error:', updateError); return res.status(500).json({ message: 'Could not restore item.' }) }
+    if (!updated || !updated.length) return res.status(409).json({ message: 'Item is no longer archived.' })
+    return res.status(200).json({ message: 'Item restored.' })
+  } catch (err) {
+    console.error('[admin] restore exception:', err)
+    return res.status(500).json({ message: 'Server error.' })
+  }
+})
+
+// ---------- DELETE /api/admin/archive/:type/:id (permanent purge) ----------
+router.delete('/archive/:type/:id', async (req, res) => {
+  const type = String(req.params.type || '').toLowerCase()
+  if (!['note', 'question', 'answer'].includes(type)) return res.status(400).json({ message: 'Invalid type.' })
+  const id = parseId(req.params.id)
+  if (!id) return res.status(400).json({ message: 'Invalid id.' })
+  try {
+    if (type === 'note') {
+      const { data: note, error: fetchError } = await supabaseAdmin.from('notes').select('id, file_url, archived_at').eq('id', id).maybeSingle()
+      if (fetchError) { console.error('[admin] purge note fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+      if (!note) return res.status(404).json({ message: 'Note not found.' })
+      if (!note.archived_at) return res.status(409).json({ message: 'Only archived notes can be permanently deleted.' })
+      const childrenCleared = await deleteNoteChildren(id, 'admin-purge')
+      if (!childrenCleared) return res.status(500).json({ message: 'Could not purge note.' })
+      const { error: deleteError } = await supabaseAdmin.from('notes').delete().eq('id', id)
+      if (deleteError) { console.error('[admin] purge note delete error:', deleteError); return res.status(500).json({ message: 'Could not purge note.' }) }
+      let storageCleanup = true
+      if (note.file_url) {
+        const filePath = parseStoragePath(note.file_url)
+        if (filePath) {
+          const { error: storageError } = await supabaseAdmin.storage.from('olongnotes').remove([filePath])
+          if (storageError) { console.error('[admin] storage delete error:', storageError); storageCleanup = false }
+        } else { storageCleanup = false }
+      }
+      writeActivity(req.user.id, 'note_deleted', id, `Note ${id} permanently purged by admin`)
+      return res.status(200).json({ message: 'Note permanently deleted.', storage_cleanup: storageCleanup })
+    }
+    if (type === 'question') {
+      const { data: question, error: fetchError } = await supabaseAdmin.from('questions').select('id, archived_at').eq('id', id).maybeSingle()
+      if (fetchError) { console.error('[admin] purge question fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+      if (!question) return res.status(404).json({ message: 'Question not found.' })
+      if (!question.archived_at) return res.status(409).json({ message: 'Only archived questions can be permanently deleted.' })
+      const { data: answers, error: answersFetchError } = await supabaseAdmin.from('answers').select('id').eq('question_id', id)
+      if (answersFetchError) { console.error('[admin] purge question answers fetch error:', answersFetchError); return res.status(500).json({ message: 'Could not purge question.' }) }
+      const answerIds = (answers || []).map((a) => a.id)
+      if (answerIds.length) {
+        const { error: answerLikesError } = await supabaseAdmin.from('answer_likes').delete().in('answer_id', answerIds)
+        if (answerLikesError) { console.error('[admin] purge answer_likes error:', answerLikesError); return res.status(500).json({ message: 'Could not purge question.' }) }
+        const { error: answersDeleteError } = await supabaseAdmin.from('answers').delete().eq('question_id', id)
+        if (answersDeleteError) { console.error('[admin] purge answers error:', answersDeleteError); return res.status(500).json({ message: 'Could not purge question.' }) }
+      }
+      const { error: questionLikesError } = await supabaseAdmin.from('question_likes').delete().eq('question_id', id)
+      if (questionLikesError) { console.error('[admin] purge question_likes error:', questionLikesError); return res.status(500).json({ message: 'Could not purge question.' }) }
+      const { error: questionTagsError } = await supabaseAdmin.from('question_tags').delete().eq('question_id', id)
+      if (questionTagsError) { console.error('[admin] purge question_tags error:', questionTagsError); return res.status(500).json({ message: 'Could not purge question.' }) }
+      const { error: deleteError } = await supabaseAdmin.from('questions').delete().eq('id', id)
+      if (deleteError) { console.error('[admin] purge question delete error:', deleteError); return res.status(500).json({ message: 'Could not purge question.' }) }
+      return res.status(200).json({ message: 'Question permanently deleted.' })
+    }
+    const { data: answer, error: fetchError } = await supabaseAdmin.from('answers').select('id, archived_at').eq('id', id).maybeSingle()
+    if (fetchError) { console.error('[admin] purge answer fetch error:', fetchError); return res.status(500).json({ message: 'Server error.' }) }
+    if (!answer) return res.status(404).json({ message: 'Answer not found.' })
+    if (!answer.archived_at) return res.status(409).json({ message: 'Only archived answers can be permanently deleted.' })
+    const { error: answerLikesError } = await supabaseAdmin.from('answer_likes').delete().eq('answer_id', id)
+    if (answerLikesError) { console.error('[admin] purge answer_likes error:', answerLikesError); return res.status(500).json({ message: 'Could not purge answer.' }) }
+    const { error: deleteError } = await supabaseAdmin.from('answers').delete().eq('id', id)
+    if (deleteError) { console.error('[admin] purge answer delete error:', deleteError); return res.status(500).json({ message: 'Could not purge answer.' }) }
+    return res.status(200).json({ message: 'Answer permanently deleted.' })
+  } catch (err) {
+    console.error('[admin] purge exception:', err)
+    return res.status(500).json({ message: 'Server error.' })
+  }
+})
+
+// ---------- GET /api/admin/questions ----------
+router.get('/questions', async (req, res) => {
+  const status = String(req.query.status || 'all').toLowerCase()
+  if (!['all', 'unanswered', 'answered'].includes(status)) {
+    return res.status(400).json({ message: 'Invalid status. Must be one of: all, unanswered, answered.' })
+  }
+  const q = capQ(req.query.q)
+  const { limit, offset } = parsePagination(req.query)
+  try {
+    const { count: visibleAnswersTotal, error: ansCountError } = await supabaseAdmin
+      .from('answers').select('id, questions!inner(id)', { count: 'exact', head: true })
+      .is('archived_at', null).is('questions.archived_at', null)
+    if (ansCountError) { console.error('[admin] GET /questions answers count error:', ansCountError); return res.status(500).json({ message: 'Could not fetch questions.' }) }
+
+    const [totalQuestions, unansweredCount, answeredCount] = await Promise.all([
+      countRows('questions', (c) => c.is('archived_at', null)),
+      countRows('questions', (c) => c.is('archived_at', null).eq('status', 'unanswered')),
+      countRows('questions', (c) => c.is('archived_at', null).eq('status', 'answered')),
+    ])
+
+    let matchingUserIds = []
+    if (q) {
+      const { data: users } = await supabaseAdmin.from('users').select('id').ilike('user_name', likePattern(q))
+      matchingUserIds = (users || []).map((u) => u.id)
+    }
+
+    let query = supabaseAdmin
+      .from('questions').select('id, title, body, status, likes_count, answers_count, created_at, user_id, subject_id, users!user_id ( user_name ), subjects ( subject_name )', { count: 'exact' })
+      .is('archived_at', null)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1)
+    if (status !== 'all') query = query.eq('status', status)
+    if (q) {
+      const branches = ['title.ilike.' + orLikeValue(q), 'body.ilike.' + orLikeValue(q)]
+      if (matchingUserIds.length) branches.push('user_id.in.(' + matchingUserIds.join(',') + ')')
+      query = query.or(branches.join(','))
+    }
+
+    const { data: questions, error, count } = await query
+    if (error) { console.error('[admin] GET /questions error:', error); return res.status(500).json({ message: 'Could not fetch questions.' }) }
+
+    const pageIds = (questions || []).map((x) => x.id)
+    let visibleAnswerCounts = {}
+    if (pageIds.length) {
+      const { data: ansRows, error: ansRowsError } = await supabaseAdmin
+        .from('answers').select('question_id').is('archived_at', null).in('question_id', pageIds)
+      if (ansRowsError) { console.error('[admin] GET /questions answers rows error:', ansRowsError); return res.status(500).json({ message: 'Could not fetch questions.' }) }
+      for (const r of ansRows || []) visibleAnswerCounts[r.question_id] = (visibleAnswerCounts[r.question_id] || 0) + 1
+    }
+
+    const filtered = (questions || []).map((x) => ({
+      ...x, answers_count: visibleAnswerCounts[x.id] || 0,
+      author: (x.users && x.users.user_name) || 'Unknown',
+      subject_name: (x.subjects && x.subjects.subject_name) || null,
+    }))
+    const total = typeof count === 'number' ? count : filtered.length
+    return res.status(200).json({ questions: filtered, pagination: pagination(total, limit, offset),
+      counts: { total: totalQuestions, unanswered: unansweredCount, answered: answeredCount, answers: typeof visibleAnswersTotal === 'number' ? visibleAnswersTotal : 0 } })
+  } catch (err) {
+    console.error('[admin] GET /questions error:', err)
+    return res.status(500).json({ message: 'Could not fetch questions.' })
+  }
+})
+
+// ---------- GET /api/admin/answers ----------
+router.get('/answers', async (req, res) => {
+  const q = capQ(req.query.q)
+  const { limit, offset } = parsePagination(req.query)
+  try {
+    const { count: totalCount, error: countError } = await supabaseAdmin
+      .from('answers').select('id, questions!inner(id)', { count: 'exact', head: true })
+      .is('archived_at', null).is('questions.archived_at', null)
+    if (countError) { console.error('[admin] GET /answers count error:', countError); return res.status(500).json({ message: 'Could not fetch answers.' }) }
+
+    let query = supabaseAdmin
+      .from('answers').select('id, content, user_id, question_id, is_accepted, likes_count, created_at, archived_at, users!user_id ( user_name ), questions!inner ( id, title, archived_at )', { count: 'exact' })
+      .is('archived_at', null).is('questions.archived_at', null)
+      .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1)
+    let matchingUserIds = []
+    let matchingQuestionIds = []
+    if (q) {
+      const { data: users } = await supabaseAdmin.from('users').select('id').ilike('user_name', likePattern(q))
+      matchingUserIds = (users || []).map((u) => u.id)
+      const { data: qs } = await supabaseAdmin.from('questions').select('id').ilike('title', likePattern(q))
+      matchingQuestionIds = (qs || []).map((x) => x.id)
+    }
+    if (q) {
+      const branches = ['content.ilike.' + orLikeValue(q)]
+      if (matchingUserIds.length) branches.push('user_id.in.(' + matchingUserIds.join(',') + ')')
+      if (matchingQuestionIds.length) branches.push('question_id.in.(' + matchingQuestionIds.join(',') + ')')
+      query = query.or(branches.join(','))
+    }
+
+    const { data: answers, error, count } = await query
+    if (error) { console.error('[admin] GET /answers error:', error); return res.status(500).json({ message: 'Could not fetch answers.' }) }
+    const page = (answers || []).map((a) => {
+      const content = typeof a.content === 'string' ? a.content : ''
+      const preview = content.length > ANSWER_PREVIEW_LENGTH ? content.slice(0, ANSWER_PREVIEW_LENGTH) + '…' : content
+      return { ...a, content_preview: preview, author: (a.users && a.users.user_name) || 'Unknown', question_title: (a.questions && a.questions.title) || '' }
+    })
+    const total = typeof count === 'number' ? count : page.length
+    return res.status(200).json({ answers: page, pagination: pagination(total, limit, offset), counts: { total: typeof totalCount === 'number' ? totalCount : 0 } })
+  } catch (err) {
+    console.error('[admin] GET /answers error:', err)
+    return res.status(500).json({ message: 'Could not fetch answers.' })
+  }
+})
+
 
 module.exports = router
