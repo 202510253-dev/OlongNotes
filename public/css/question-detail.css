@@ -946,3 +946,5 @@
   background: rgba(224, 178, 60, 0.22);
 }
 
+
+.question-confirm__actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }

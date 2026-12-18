@@ -558,11 +558,63 @@ function renderQuestionDetail(q) {
   let currentQuestion = null; // set after load, used by edit/delete/accept
 
   // Delete confirm dialog (native confirm — matches existing report pattern).
+  function ensureQuestionConfirmModal() {
+    let m = document.getElementById('questionConfirmModal');
+    if (m) return m;
+    m = document.createElement('div');
+    m.id = 'questionConfirmModal';
+    m.className = 'report-modal';
+    m.hidden = true;
+    m.innerHTML = '<div class="report-modal__backdrop" id="questionConfirmBackdrop"></div>' +
+      '<div class="report-modal__panel" role="dialog" aria-modal="true" aria-labelledby="questionConfirmTitle">' +
+      '<h3 class="report-modal__title" id="questionConfirmTitle">Remove this question?</h3>' +
+      '<p class="report-modal__subtitle" id="questionConfirmMessage"></p>' +
+      '<div class="question-confirm__actions">' +
+      '<button type="button" class="btn btn--outline btn--sm" id="questionConfirmCancel">Cancel</button>' +
+      '<button type="button" class="btn btn--danger btn--sm" id="questionConfirmOk">Remove</button>' +
+      '</div></div>';
+    document.body.appendChild(m);
+    return m;
+  }
+  function confirmDialog({ message, okText = 'Remove' }) {
+    return new Promise((resolve) => {
+      const m = ensureQuestionConfirmModal();
+      const backdrop = document.getElementById('questionConfirmBackdrop');
+      const msg = document.getElementById('questionConfirmMessage');
+      const ok = document.getElementById('questionConfirmOk');
+      const cancel = document.getElementById('questionConfirmCancel');
+      if (msg) msg.textContent = message || '';
+      if (ok) ok.textContent = okText;
+      let done = false;
+      function finish(val) {
+        if (done) return;
+        done = true;
+        m.hidden = true;
+        if (ok) ok.removeEventListener('click', onOk);
+        if (cancel) cancel.removeEventListener('click', onCancel);
+        if (backdrop) backdrop.removeEventListener('click', onBackdrop);
+        document.removeEventListener('keydown', onKey);
+        resolve(val);
+      }
+      function onOk() { finish(true); }
+      function onCancel() { finish(false); }
+      function onBackdrop(e) { if (e.target === backdrop) finish(false); }
+      function onKey(e) { if (e.key === 'Escape') finish(false); }
+      if (ok) ok.addEventListener('click', onOk);
+      if (cancel) cancel.addEventListener('click', onCancel);
+      if (backdrop) backdrop.addEventListener('click', onBackdrop);
+      document.addEventListener('keydown', onKey);
+      m.hidden = false;
+      if (ok) ok.focus();
+    });
+  }
+
   async function deleteQuestion(questionId) {
-    if (!window.confirm('Delete this question? This cannot be undone.')) return;
+    const confirmed = await confirmDialog({ message: 'Remove this question from public view? An admin can restore it later.', okText: 'Remove' });
+    if (!confirmed) return;
     try {
       await window.OlongNotes.api.delete('/questions/' + questionId, { auth: true });
-      showBanner('Question deleted.', 'success');
+      showBanner('Question removed from public view.', 'success');
       // Redirect back to the feed after a short pause so the banner is seen.
       setTimeout(() => { window.location.href = 'community.html'; }, 700);
     } catch (err) {
