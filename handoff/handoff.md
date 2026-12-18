@@ -15,11 +15,10 @@ new session; update it before ending one. Keep the checkboxes current
 
 ### Goal
 
-**No active development phase.** Nothing is half-written. The Phase 4
-feature set is in place and the most recent work was auth/session
-hardening plus the rich-text / emoji composer. This file records the
-architecture and the open gaps so the next session can start Phase 5
-(admin) or any other task without re-reading every file.
+**No active development phase.** Nothing is half-written. Phase 5 admin
+is complete, including the dashboard analytics overview (commit
+`e5671b3`). This file records the architecture and the open gaps so the
+next session can start any task without re-reading every file.
 
 ### Where things stand
 
@@ -109,6 +108,14 @@ architecture and the open gaps so the next session can start Phase 5
       already have `public.reports` and `public.users`
 - [x] Admin nav link added in `script.js` (`applyRole` → `syncAdminLinks`),
       shown only when the signed-in user's role is `admin`
+- [x] `GET /api/admin/stats` upgraded to a moderation analytics overview:
+      `?range=7|30|90` (default 30), users (active/suspended/by role),
+      notes (all/oldest pending/engagement totals), reports
+      (resolved/dismissed/all/oldest pending/by target), UTC daily
+      `series`, `top_subjects`, and `top_notes`. Dashboard rebuilt with
+      pure SVG/CSS charts, needs-attention cards, range switch, and
+      contextual empty states; analytics computed in Node from paginated
+      row fetches.
 
 **Housekeeping / quality**
 - [ ] Automated tests: none in the repo (no test script, no test
@@ -142,6 +149,7 @@ architecture and the open gaps so the next session can start Phase 5
 
 ### Recent history (from `git log`, newest first)
 
+- `e5671b3` Add admin dashboard analytics overview and charts
 - `6343731` Share one cookie refresh between api.js and auth-gateway.js
 - `24436f2` Renew an expired session once, then clear the UI login on a
   real 401
@@ -509,7 +517,7 @@ all queries through `supabaseAdmin`; list endpoints use
 
 | Method & path | Notes |
 |---|---|
-| `GET /stats` | `{ users: { total, admins, contributors }, notes: { published, pending, rejected }, questions, answers, reports: { pending }, schools, subjects }`; no-cache |
+| `GET /stats` | `?range=7\|30\|90` (default `30`; invalid value -> 400 `{ message: 'Invalid range. Must be one of: 7, 30, 90.' }`); `{ range, generated_at, users: { total, admins, contributors, active, suspended, by_role: { viewer, limited, verified, admin } }, notes: { published, pending, rejected, all, oldest_pending_at, engagement: { views, downloads, likes, bookmarks } }, questions, answers, reports: { pending, resolved, dismissed, all, oldest_pending_at, by_target: { note, question, answer } }, schools, subjects, series: [{ date, users, notes, questions, answers, reports }], top_subjects: [{ subject_id, subject_name, count }], top_notes: [{ id, title, user_name, view_count, download_count, likes_count, bookmarks_count }] }`; no-cache, no-store |
 | `GET /notes` | `?status=pending\|published\|rejected\|all` (default pending), `?q=` title search; returns `{ notes, pagination, counts }` |
 | `PATCH /notes/:id/status` | Body `{ status: 'published' \| 'rejected' }` |
 | `DELETE /notes/:id` | Deletes note child rows (`likes`, `bookmarks`, `folder_items`), then the notes row + storage file; returns `storage_cleanup` |
@@ -553,7 +561,7 @@ scripts** — all behavior lives in `public/js/*.js`.
 | `recent-activities.html` | Recent Activities | `recent-activities.js` | Signed-in user's activity feed |
 | `contributors.html` | Top Contributors | none (only api/auth-drawer/script) | Static mock leaderboard — not wired to data |
 | `about.html` | About | `about-team.js` (+ theme-logo, api, supabase.min, auth-gateway, auth-drawer, file-type-icons, community-shared, script.js) | About page + team cards |
-| `admin.html` | Admin | `admin.js` | Admin dashboard: stats cards, Notes (approve/reject/delete), Reports (resolve/dismiss), Users (role/status); gates non-admins |
+| `admin.html` | Admin | `admin.js` | Admin dashboard: analytics overview (needs attention, KPIs, activity trend, notes-by-status donut, users-by-role/top-subjects/reports-by-target bars, top notes), plus Notes (approve/reject/delete), Reports (resolve/dismiss), Users (role/status); gates non-admins |
 
 **Shared frontend modules (`public/js/`)**
 
@@ -689,6 +697,11 @@ scripts** — all behavior lives in `public/js/*.js`.
     are not filtered by the active search or target-type filter.
 18. **`parseStoragePath` is duplicated** in `routes/notes.js` and
     `routes/admin.js`; keep the two copies in sync (dedupe later).
+19. **Admin dashboard analytics are computed in Node** from paginated
+    Supabase row fetches (1,000-row pages, 100,000-row safety cap that
+    returns 500). Engagement, top subjects, top notes, and daily series
+    are aggregated in `routes/admin.js`. If the tables grow, move this
+    aggregation into a Postgres RPC and have `/api/admin/stats` call it.
 
 ---
 
@@ -793,6 +806,89 @@ Ordered by likely value; pick with the user before starting.
 ---
 
 ## Session log
+
+### 2026-12-18 — Admin dashboard custom-select and confirmation-modal UX
+
+- Replaced the three filter `<select>` wrappers in `public/admin.html`
+  (`#reportType`, `#userRole`, `#userStatus`) with `<div class="admin-field">`
+  + `<span class="admin-field__label" id="...Label">` + `<select ... aria-labelledby>`,
+  and added `community-shared.js` to the script load order after `api.js`.
+- Integrated `ON.shared.initCustomSelect` for the three filters after the admin
+  access check passes, with the required ARIA/keyboard patch (unique panel ids,
+  `aria-controls`/`aria-labelledby`, native select `tabindex="-1"` + `aria-hidden`,
+  Tab closes panel and returns focus to trigger). Exposed `cselectTrigger`,
+  `cselectPanel`, and `cselectClose` on the wrapper in `community-shared.js`.
+- Added programmatic `.refreshCselect()` calls after every direct `.value`
+  assignment on the three selects.
+- Replaced the inline role `<select>` + Apply control in the Users table with a
+  "Change role" button and a dedicated role modal built from
+  `<template id="adminRoleTemplate">` (Viewer/Limited/Verified radio cards).
+  Every user row (including admin/self) renders a role pill; the "Change role"
+  button is only rendered for non-admin rows. The radio group has an `sr-only`
+  `<legend>New role</legend>`.
+- Built a dedicated admin confirmation modal (`#adminModal`, root outside
+  `#adminApp`, z-index 3000, panel `tabindex="-1"`) with focus trap (in a radio
+  group only the checked radio — or the first if none is checked — is a Tab
+  stop), focusin guard, Escape/backdrop cancel, focus restore (trigger, else
+  active tab, else active panel), body scroll lock, pending state (focus moves
+  to the panel so the trap survives disabled buttons), and in-modal error
+  region with retry. Wired Approve, Reject, Delete, Resolve, Dismiss, Activate,
+  Suspend, and role change to it. Removed both `window.confirm` calls; all
+  dynamic modal copy uses `textContent`.
+- Added admin-scoped CSS for the custom-select trigger match and the modal
+  (z-index 3000, danger/warning tones, 480px stacking, reduced-motion, dark-mode
+  error treatment).
+- Verified: `node --check` on `admin.js` and `community-shared.js`, plus
+  `git diff --check`, all pass. Browser verification used a temporary
+  Playwright/Chrome script with route-intercepted `/api/**` fixtures (not added
+  to the repo): 596 assertions passed on two consecutive clean runs, covering
+  guest/non-admin/admin gate cases; custom-select ARIA, keyboard, Tab-close,
+  Escape, click-outside, and reset refresh; role modal cards, initial focus,
+  focus trap/restore, pending lock, error/retry, and PATCH body; suspend/activate;
+  note approve/reject/delete (including delete error/retry and
+  `storage_cleanup` warning); report resolve/dismiss and target-type filter;
+  1280px, 1024px, and 390px layouts (admin app fits the viewport and the table
+  scrolls inside `.admin-table-wrap` at 390px); dark mode tokens;
+  reduced-motion CSS; and an audit showing 0 CSP violations, 0 native dialogs,
+  0 page errors, and only the expected 401/500 resource errors.
+- Not checked: live Supabase-backed admin mutations (the browser run used
+  mocked API routes).
+
+### 2026-12-17 — Phase 5 admin dashboard analytics overview
+
+- Extended `GET /api/admin/stats` with `?range=7|30|90` (default `30`;
+  invalid values return 400 with the required message), no-cache/no-store
+  headers, and analytics fields: `range`, `generated_at`,
+  `users.active`/`suspended`/`by_role`, `notes.all`/`oldest_pending_at`/
+  `engagement`, `reports.resolved`/`dismissed`/`all`/`oldest_pending_at`/
+  `by_target`, UTC daily `series`, `top_subjects`, and `top_notes`.
+  Analytics are computed in Node from paginated Supabase row fetches
+  (1,000-row pages, 100,000-row safety cap returning 500 if reached);
+  engagement sums published-note `view_count`, `download_count`,
+  `likes_count`, and `bookmarks_count`.
+- Rebuilt the admin dashboard in `public/admin.html`, `public/js/admin.js`,
+  and `public/css/admin.css`: needs-attention cards, primary KPI strip
+  with inline SVG icons, range switch, activity trend line chart,
+  notes-by-status donut, users-by-role/top-subjects/reports-by-target
+  bars, and top-notes table, plus contextual empty states for Notes,
+  Reports, and Users. Charts are pure SVG/CSS; no external chart
+  library or CDN. Rapid range clicks use `state.dashboardReqId` and
+  `state.dashboardRange` so older responses cannot overwrite newer ones;
+  the current dashboard stays rendered during a range refresh with
+  `aria-busy` on `#dashboardStats`. Long bar labels truncate at 17
+  characters with the full name in `<title>`; at 1024px the Top notes
+  card spans the full grid width.
+- Verified: `node --check routes/admin.js public/js/admin.js` and
+  `git diff --check` passed; API checks passed on port 3999 with a
+  disposable admin; browser checks passed for guest (401 gate),
+  non-admin (no `/api/admin/*` request, "Admins only"), admin (all
+  sections, no CSP/JS console errors), range buttons, attention-card
+  navigation, contextual empty states, top-note links, and 390px layout.
+  Remaining browser checks completed in this session: 1024px layout,
+  dark mode via tokens, and all four tabs rendered from live data.
+- Cleanup: disposable UI users `p5ui.admin@example.com` and
+  `p5ui.viewer@example.com` removed; no disposable test records left.
+  Changes committed as `e5671b3` on `main`.
 
 ### 2026-12-17 — Phase 5 review fixes
 

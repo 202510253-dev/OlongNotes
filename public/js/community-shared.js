@@ -251,6 +251,10 @@
 
     selectEl.refreshCselect = rebuild;
 
+    wrapper.cselectTrigger = trigger;
+    wrapper.cselectPanel = panel;
+    wrapper.cselectClose = closePanel;
+
     new MutationObserver(rebuild).observe(selectEl, {
       childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'],
     });

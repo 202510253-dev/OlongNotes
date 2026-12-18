@@ -105,6 +105,276 @@
     users: { q: '', role: '', status: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
   };
 
+  // ---------- Admin confirmation modal ----------
+  const modalState = {
+    open: false,
+    resolve: null,
+    trigger: null,
+    pending: false,
+    confirmLabel: 'Confirm',
+    onConfirm: null,
+    _trapKey: null,
+    _backdrop: null,
+    _cancel: null,
+    _focusin: null,
+    _confirm: null,
+    _close: null,
+  };
+
+  function modalToneClass(tone) {
+    if (tone === 'danger') return 'btn btn--sm admin-modal__confirm--danger';
+    if (tone === 'warning') return 'btn btn--sm admin-modal__confirm--warning';
+    if (tone === 'neutral') return 'btn btn--sm admin-modal__confirm--neutral';
+    return 'btn btn--primary btn--sm';
+  }
+
+  function initAdminCustomSelects() {
+    const selects = [document.getElementById('reportType'), document.getElementById('userRole'), document.getElementById('userStatus')];
+    selects.forEach((select) => {
+      if (!select) return;
+      if (ON.shared && typeof ON.shared.initCustomSelect === 'function') {
+        ON.shared.initCustomSelect(select);
+        if (select.dataset.cselectAdminPatched) return;
+        select.dataset.cselectAdminPatched = '1';
+        const wrapper = select.parentElement;
+        if (wrapper && wrapper.cselectTrigger) {
+          const trigger = wrapper.cselectTrigger;
+          const panel = wrapper.cselectPanel;
+          const close = wrapper.cselectClose;
+          panel.id = 'cselect-panel-' + select.id;
+          trigger.setAttribute('aria-controls', panel.id);
+          const labelledBy = select.getAttribute('aria-labelledby');
+          if (labelledBy) {
+            trigger.setAttribute('aria-labelledby', labelledBy);
+            panel.setAttribute('aria-labelledby', labelledBy);
+          }
+          select.tabIndex = -1;
+          select.setAttribute('aria-hidden', 'true');
+          panel.addEventListener('keydown', (e) => {
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              if (typeof close === 'function') close();
+              trigger.focus();
+            }
+          });
+        }
+      }
+    });
+  }
+
+  function openAdminModal(opts) {
+    opts = opts || {};
+    if (modalState.open) return Promise.resolve(false);
+    const modal = document.getElementById('adminModal');
+    if (!modal) return Promise.resolve(false);
+    const backdrop = document.getElementById('adminModalBackdrop');
+    const titleEl = document.getElementById('adminModalTitle');
+    const descEl = document.getElementById('adminModalDescription');
+    const contentEl = document.getElementById('adminModalContent');
+    const errorEl = document.getElementById('adminModalError');
+    const cancelBtn = document.getElementById('adminModalCancel');
+    const confirmBtn = document.getElementById('adminModalConfirm');
+    const panel = modal.querySelector('.admin-modal__panel');
+
+    modalState.open = true;
+    modalState.pending = false;
+    modalState.trigger = document.activeElement;
+    modalState.confirmLabel = opts.confirmLabel || 'Confirm';
+    modalState.onConfirm = typeof opts.onConfirm === 'function' ? opts.onConfirm : null;
+
+    if (titleEl) titleEl.textContent = opts.title || '';
+    if (descEl) descEl.textContent = opts.message || '';
+    if (contentEl) {
+      contentEl.innerHTML = '';
+      if (opts.content) {
+        contentEl.hidden = false;
+        contentEl.appendChild(opts.content);
+      } else {
+        contentEl.hidden = true;
+      }
+    }
+    if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+    if (confirmBtn) {
+      confirmBtn.textContent = modalState.confirmLabel;
+      confirmBtn.className = modalToneClass(opts.tone);
+      confirmBtn.disabled = false;
+    }
+    if (cancelBtn) {
+      cancelBtn.textContent = opts.cancelLabel || 'Cancel';
+      cancelBtn.disabled = false;
+    }
+
+    modal.hidden = false;
+    document.body.classList.add('admin-modal-open');
+    if (panel) panel.setAttribute('aria-busy', 'false');
+
+    let initialFocusEl = null;
+    if (opts.initialFocus) {
+      if (typeof opts.initialFocus === 'string') initialFocusEl = modal.querySelector(opts.initialFocus);
+      else initialFocusEl = opts.initialFocus;
+    }
+    if (!initialFocusEl) {
+      if (opts.tone === 'danger' || opts.tone === 'warning') initialFocusEl = cancelBtn;
+      else initialFocusEl = confirmBtn;
+    }
+    setTimeout(() => {
+      if (!modalState.open) return;
+      try { if (initialFocusEl && initialFocusEl.isConnected) initialFocusEl.focus(); } catch (_) {}
+    }, 0);
+
+    return new Promise((resolve) => {
+      modalState.resolve = resolve;
+
+      const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+      function getFocusables() {
+        if (!panel) return [];
+        const els = Array.from(panel.querySelectorAll(focusableSelector)).filter((el) => {
+          return el.offsetParent !== null || el === document.activeElement;
+        });
+        // Only the checked radio (or the first radio when none is checked) is
+        // a real Tab stop in a native radio group.
+        const radioGroups = new Map();
+        els.forEach((el) => {
+          if (el.matches('input[type="radio"][name]')) {
+            const list = radioGroups.get(el.name) || [];
+            list.push(el);
+            radioGroups.set(el.name, list);
+          }
+        });
+        const radioTabStop = new Map();
+        radioGroups.forEach((list, name) => {
+          radioTabStop.set(name, list.find((r) => r.checked) || list[0]);
+        });
+        return els.filter((el) => {
+          if (el.matches('input[type="radio"][name]')) return radioTabStop.get(el.name) === el;
+          return true;
+        });
+      }
+
+      function trapKey(e) {
+        if (!modalState.open) return;
+        if (e.key === 'Tab') {
+          const focusables = getFocusables();
+          if (!focusables.length) {
+            e.preventDefault();
+            try { if (panel) panel.focus(); } catch (_) {}
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = document.activeElement;
+          const outside = !panel || !panel.contains(active) || active === panel;
+          if (outside) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+            return;
+          }
+          if (e.shiftKey) {
+            if (active === first) { e.preventDefault(); last.focus(); }
+          } else {
+            if (active === last) { e.preventDefault(); first.focus(); }
+          }
+        } else if (e.key === 'Escape') {
+          if (modalState.pending) return;
+          if (modalState._close) modalState._close(false);
+        }
+      }
+
+      function onBackdropClick(e) {
+        if (modalState.pending) return;
+        if (e.target === backdrop) {
+          if (modalState._close) modalState._close(false);
+        }
+      }
+
+      function onCancelClick() {
+        if (modalState.pending) return;
+        if (modalState._close) modalState._close(false);
+      }
+
+      function focusinGuard(e) {
+        if (!modalState.open) return;
+        if (panel && !panel.contains(e.target)) {
+          const focusables = getFocusables();
+          if (focusables.length) { try { focusables[0].focus(); } catch (_) {} }
+        }
+      }
+
+      async function onConfirmClick() {
+        if (modalState.pending) return;
+        modalState.pending = true;
+        if (panel) panel.setAttribute('aria-busy', 'true');
+        if (cancelBtn) cancelBtn.disabled = true;
+        if (confirmBtn) { confirmBtn.disabled = true; confirmBtn.textContent = opts.busyLabel || 'Working…'; }
+        if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+        try { if (panel) panel.focus({ preventScroll: true }); } catch (_) {}
+        try {
+          if (modalState.onConfirm) await modalState.onConfirm();
+          if (modalState._close) modalState._close(true);
+        } catch (err) {
+          modalState.pending = false;
+          if (panel) panel.setAttribute('aria-busy', 'false');
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (confirmBtn) { confirmBtn.disabled = false; confirmBtn.textContent = modalState.confirmLabel; }
+          const msg = errMessage(err, opts.errorFallback);
+          if (errorEl) { errorEl.textContent = msg; errorEl.hidden = false; }
+          try { if (confirmBtn) confirmBtn.focus(); } catch (_) {}
+        }
+      }
+
+      function closeModal(success) {
+        if (!modalState.open) return;
+        document.removeEventListener('keydown', modalState._trapKey);
+        if (backdrop) backdrop.removeEventListener('click', modalState._backdrop);
+        if (cancelBtn) cancelBtn.removeEventListener('click', modalState._cancel);
+        document.removeEventListener('focusin', modalState._focusin);
+        if (confirmBtn) confirmBtn.removeEventListener('click', modalState._confirm);
+        modal.hidden = true;
+        document.body.classList.remove('admin-modal-open');
+        if (panel) panel.setAttribute('aria-busy', 'false');
+        const trigger = modalState.trigger;
+        let focused = false;
+        if (trigger && trigger.isConnected && !trigger.disabled) {
+          try { trigger.focus(); focused = true; } catch (_) {}
+        }
+        if (!focused) {
+          const activeTab = document.querySelector('.admin-tab.is-active');
+          if (activeTab) { try { activeTab.focus(); focused = true; } catch (_) {} }
+          else {
+            const panelEl = document.querySelector('.admin-panel:not([hidden])');
+            if (panelEl) { panelEl.setAttribute('tabindex', '-1'); try { panelEl.focus(); } catch (_) {} }
+          }
+        }
+        const res = modalState.resolve;
+        modalState.open = false;
+        modalState.resolve = null;
+        modalState.trigger = null;
+        modalState.pending = false;
+        modalState.onConfirm = null;
+        modalState._trapKey = null;
+        modalState._backdrop = null;
+        modalState._cancel = null;
+        modalState._focusin = null;
+        modalState._confirm = null;
+        modalState._close = null;
+        if (res) res(success);
+      }
+
+      modalState._trapKey = trapKey;
+      modalState._backdrop = onBackdropClick;
+      modalState._cancel = onCancelClick;
+      modalState._focusin = focusinGuard;
+      modalState._confirm = onConfirmClick;
+      modalState._close = closeModal;
+
+      document.addEventListener('keydown', trapKey);
+      if (backdrop) backdrop.addEventListener('click', onBackdropClick);
+      if (cancelBtn) cancelBtn.addEventListener('click', onCancelClick);
+      document.addEventListener('focusin', focusinGuard);
+      if (confirmBtn) confirmBtn.addEventListener('click', onConfirmClick);
+    });
+  }
+
   // =====================================================
   // GATE
   // =====================================================
@@ -136,6 +406,7 @@
     gate.hidden = true;
     app.hidden = false;
 
+    initAdminCustomSelects();
     bindEvents();
     applyHashTab(true);
     window.addEventListener('hashchange', () => applyHashTab(false));
@@ -780,34 +1051,65 @@
   }
 
   async function noteAction(id, status, btn) {
-    const key = `note:${id}:${status}`;
-    if (!beginBusy(key, btn)) return;
-    try {
-      const res = await api.patch(`/admin/notes/${encodeURIComponent(id)}/status`, { status }, { auth: true });
-      flash(res.message || 'Note updated.', false);
-      await reloadList(loadNotes, state.notes);
-      state.loaded.dashboard = false;
-    } catch (err) {
-      flash(errMessage(err, 'Could not update the note.'), true);
-    } finally {
-      endBusy(key, btn);
-    }
+    const note = state.notes.items.find((n) => String(n.id) === String(id));
+    const title = (note && note.title) || 'Untitled note';
+    const opts = status === 'published'
+      ? {
+          title: 'Approve this note?',
+          message: `"${title}" will be published to the public feed. You can reject it later if needed.`,
+          confirmLabel: 'Approve & publish',
+          busyLabel: 'Publishing…',
+          tone: 'primary',
+          errorFallback: 'Could not publish the note.',
+        }
+      : {
+          title: 'Reject this note?',
+          message: `"${title}" will be hidden from the public feed. You can approve it later.`,
+          confirmLabel: 'Reject note',
+          busyLabel: 'Rejecting…',
+          tone: 'warning',
+          errorFallback: 'Could not reject the note.',
+        };
+    await openAdminModal({
+      ...opts,
+      onConfirm: async () => {
+        const key = `note:${id}:${status}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          const res = await api.patch(`/admin/notes/${encodeURIComponent(id)}/status`, { status }, { auth: true });
+          flash(res.message || 'Note updated.', false);
+          await reloadList(loadNotes, state.notes);
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
   }
 
   async function deleteNote(id, btn) {
-    const key = `delete-note:${id}`;
-    if (!beginBusy(key, btn)) return;
-    try {
-      if (!window.confirm('Delete this note and its stored file? This cannot be undone.')) return;
-      const res = await api.delete(`/admin/notes/${encodeURIComponent(id)}`, { auth: true });
-      flash(res.message || 'Note deleted.', Boolean(res.storage_cleanup === false));
-      await reloadList(loadNotes, state.notes);
-      state.loaded.dashboard = false;
-    } catch (err) {
-      flash(errMessage(err, 'Could not delete the note.'), true);
-    } finally {
-      endBusy(key, btn);
-    }
+    const note = state.notes.items.find((n) => String(n.id) === String(id));
+    const title = (note && note.title) || 'Untitled note';
+    await openAdminModal({
+      title: 'Delete this note permanently?',
+      message: `"${title}" and its uploaded file will be deleted, along with its likes, bookmarks, and folder entries. This cannot be undone.`,
+      confirmLabel: 'Delete permanently',
+      busyLabel: 'Deleting…',
+      tone: 'danger',
+      errorFallback: 'Could not delete the note.',
+      onConfirm: async () => {
+        const key = `delete-note:${id}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          const res = await api.delete(`/admin/notes/${encodeURIComponent(id)}`, { auth: true });
+          flash(res.message || 'Note deleted.', Boolean(res.storage_cleanup === false));
+          await reloadList(loadNotes, state.notes);
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
   }
 
   // =====================================================
@@ -958,18 +1260,39 @@
   }
 
   async function reportAction(id, status, btn) {
-    const key = `report:${id}:${status}`;
-    if (!beginBusy(key, btn)) return;
-    try {
-      const res = await api.patch(`/admin/reports/${encodeURIComponent(id)}`, { status }, { auth: true });
-      flash(res.message || 'Report updated.', false);
-      await reloadList(loadReports, state.reports);
-      state.loaded.dashboard = false;
-    } catch (err) {
-      flash(errMessage(err, 'Could not update the report.'), true);
-    } finally {
-      endBusy(key, btn);
-    }
+    const reportLabel = `Report #${id}`;
+    const opts = status === 'resolved'
+      ? {
+          title: 'Resolve this report?',
+          message: `${reportLabel} will be marked as resolved. The reported content will not be changed.`,
+          confirmLabel: 'Resolve report',
+          busyLabel: 'Resolving…',
+          tone: 'primary',
+          errorFallback: 'Could not update the report.',
+        }
+      : {
+          title: 'Dismiss this report?',
+          message: `${reportLabel} will be marked as dismissed. No action will be taken on the reported content.`,
+          confirmLabel: 'Dismiss report',
+          busyLabel: 'Dismissing…',
+          tone: 'neutral',
+          errorFallback: 'Could not update the report.',
+        };
+    await openAdminModal({
+      ...opts,
+      onConfirm: async () => {
+        const key = `report:${id}:${status}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          const res = await api.patch(`/admin/reports/${encodeURIComponent(id)}`, { status }, { auth: true });
+          flash(res.message || 'Report updated.', false);
+          await reloadList(loadReports, state.reports);
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
   }
 
   // =====================================================
@@ -1026,18 +1349,12 @@
                 const isSelf = state.adminId != null && u.id === state.adminId;
                 const locked = isAdminTarget || isSelf;
 
-                let roleControl;
-                if (locked) {
-                  roleControl = `<span class="admin-pill admin-pill--${esc(role)}">${esc(role)}</span>`;
-                } else {
-                  roleControl = `
-                    <div class="admin-table__actions">
-                      <select class="admin-select" data-user-role-select="${esc(u.id)}" aria-label="Role for ${esc(u.user_name || u.id)}">
-                        ${ASSIGNABLE_ROLES.map((r) => `<option value="${r}"${role === r ? ' selected' : ''}>${r.charAt(0).toUpperCase() + r.slice(1)}</option>`).join('')}
-                      </select>
-                      <button type="button" class="btn btn--outline btn--sm" data-user-role-apply="${esc(u.id)}">Apply</button>
-                    </div>`;
-                }
+                const roleControl = locked
+                  ? `<span class="admin-pill admin-pill--${esc(role)}">${esc(role)}</span>`
+                  : `<div class="admin-table__actions">
+                       <span class="admin-pill admin-pill--${esc(role)}">${esc(role)}</span>
+                       <button type="button" class="btn btn--outline btn--sm" data-user-role-edit="${esc(u.id)}">Change role</button>
+                     </div>`;
 
                 let statusControl;
                 if (locked) {
@@ -1122,39 +1439,87 @@
   }
 
   async function changeUserStatus(id, status, btn) {
-    const key = `user-status:${id}`;
-    if (!beginBusy(key, btn)) return;
-    try {
-      if (status === 'suspended') {
-        const ok = window.confirm('Suspend this account? The user will be blocked from signing in.');
-        if (!ok) return;
-      }
-      const res = await api.patch(`/admin/users/${encodeURIComponent(id)}/status`, { status }, { auth: true });
-      flash(res.message || 'Account status updated.', false);
-      await reloadList(loadUsers, state.users);
-      state.loaded.dashboard = false;
-    } catch (err) {
-      flash(errMessage(err, 'Could not update the account status.'), true);
-    } finally {
-      endBusy(key, btn);
-    }
+    const user = state.users.items.find((u) => String(u.id) === String(id));
+    const username = (user && user.user_name) || 'this account';
+    const opts = status === 'active'
+      ? {
+          title: 'Reactivate this account?',
+          message: `${username} will be able to sign in and use the app again.`,
+          confirmLabel: 'Reactivate',
+          busyLabel: 'Reactivating…',
+          tone: 'primary',
+          errorFallback: 'Could not update the account status.',
+        }
+      : {
+          title: 'Suspend this account?',
+          message: `${username} will immediately lose access and be blocked from signing in.`,
+          confirmLabel: 'Suspend account',
+          busyLabel: 'Suspending…',
+          tone: 'danger',
+          errorFallback: 'Could not update the account status.',
+        };
+    await openAdminModal({
+      ...opts,
+      onConfirm: async () => {
+        const key = `user-status:${id}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          const res = await api.patch(`/admin/users/${encodeURIComponent(id)}/status`, { status }, { auth: true });
+          flash(res.message || 'Account status updated.', false);
+          await reloadList(loadUsers, state.users);
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
   }
 
-  async function changeUserRole(id, role, btn) {
+  function openUserRoleModal(id, btn) {
+    const user = state.users.items.find((u) => String(u.id) === String(id));
+    const username = (user && user.user_name) || 'this account';
+    const currentRole = (user && user.role) || 'viewer';
+    const content = document.createElement('div');
+    const tmpl = document.getElementById('adminRoleTemplate');
+    if (tmpl) content.appendChild(tmpl.content.cloneNode(true));
+    const radios = content.querySelectorAll('input[name="adminRole"]');
+    let checked = false;
+    radios.forEach((r) => {
+      if (r.value === currentRole) { r.checked = true; checked = true; }
+    });
+    if (!checked && radios.length) radios[0].checked = true;
+    const focusTarget = content.querySelector('input[name="adminRole"]:checked') || content.querySelector('input[name="adminRole"]');
+    return openAdminModal({
+      title: `Change role for ${username}`,
+      message: `Current role: ${currentRole}. Choose a new role below.`,
+      content: content,
+      confirmLabel: 'Change role',
+      busyLabel: 'Changing…',
+      tone: 'warning',
+      errorFallback: 'Could not update the role.',
+      initialFocus: focusTarget,
+      onConfirm: async () => {
+        const selected = content.querySelector('input[name="adminRole"]:checked');
+        const role = selected ? selected.value : currentRole;
+        await applyUserRole(id, role, btn);
+      },
+    });
+  }
+
+  async function applyUserRole(id, role, btn) {
     if (!ASSIGNABLE_ROLES.includes(role)) {
-      flash('Role must be viewer, limited, or verified.', true);
-      return;
+      throw new Error('Role must be viewer, limited, or verified.');
     }
     const key = `user-role:${id}`;
-    if (!beginBusy(key, btn)) return;
+    if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
     try {
       const res = await api.patch(`/admin/users/${encodeURIComponent(id)}/role`, { role }, { auth: true });
       flash(res.message || 'Role updated.', false);
       await reloadList(loadUsers, state.users);
       state.loaded.dashboard = false;
     } catch (err) {
-      flash(errMessage(err, 'Could not update the role.'), true);
       await reloadList(loadUsers, state.users);
+      throw err;
     } finally {
       endBusy(key, btn);
     }
@@ -1198,7 +1563,7 @@
         }
       } else if (tab === 'reports') {
         state.reports.targetType = '';
-        if (reportsEls.type) reportsEls.type.value = '';
+        if (reportsEls.type) { reportsEls.type.value = ''; reportsEls.type.refreshCselect?.(); }
         state.reports.status = status;
         if (reportsEls.filterCards) {
           reportsEls.filterCards.querySelectorAll('[data-report-status-filter]').forEach((b) => {
@@ -1280,7 +1645,7 @@
       }
       if (e.target.closest('[data-empty-report-clear-type]')) {
         state.reports.targetType = '';
-        if (reportsEls.type) reportsEls.type.value = '';
+        if (reportsEls.type) { reportsEls.type.value = ''; reportsEls.type.refreshCselect?.(); }
         loadReports(true);
         return;
       }
@@ -1318,8 +1683,8 @@
         state.users.role = '';
         state.users.status = '';
         if (usersEls.search) usersEls.search.value = '';
-        if (usersEls.role) usersEls.role.value = '';
-        if (usersEls.status) usersEls.status.value = '';
+        if (usersEls.role) { usersEls.role.value = ''; usersEls.role.refreshCselect?.(); }
+        if (usersEls.status) { usersEls.status.value = ''; usersEls.status.refreshCselect?.(); }
         loadUsers(true);
         return;
       }
@@ -1328,11 +1693,10 @@
         changeUserStatus(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-user-status-action'), statusBtn);
         return;
       }
-      const applyBtn = e.target.closest('[data-user-role-apply]');
-      if (applyBtn) {
-        const id = applyBtn.getAttribute('data-user-role-apply');
-        const select = usersEls.table.querySelector(`[data-user-role-select="${CSS.escape(String(id))}"]`);
-        if (select) changeUserRole(id, select.value, applyBtn);
+      const roleBtn = e.target.closest('[data-user-role-edit]');
+      if (roleBtn) {
+        openUserRoleModal(roleBtn.getAttribute('data-user-role-edit'), roleBtn);
+        return;
       }
     });
   }

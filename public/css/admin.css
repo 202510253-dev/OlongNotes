@@ -615,3 +615,167 @@
 @media (max-width: 520px) {
   .admin-kpis { grid-template-columns: 1fr; }
 }
+
+/* ----- Custom select (admin filter fields) ----- */
+.admin-field .cselect {
+  position: relative;
+  width: 100%;
+}
+.admin-field .cselect__trigger {
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  color: var(--gray-800);
+  background: var(--surface);
+  border: 1.5px solid var(--gray-200);
+  border-radius: var(--radius-sm);
+  padding: 9px 12px;
+  width: 100%;
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.admin-field .cselect__trigger:focus {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.15);
+}
+.admin-field .cselect__trigger:focus-visible {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.15);
+}
+.admin-field .cselect__trigger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.admin-field .cselect__value--placeholder { color: var(--gray-600); }
+
+/* ----- Admin confirmation modal ----- */
+.admin-modal[hidden] { display: none; }
+.admin-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.admin-modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(11, 31, 77, 0.55);
+  backdrop-filter: blur(2px);
+}
+.admin-modal__panel {
+  position: relative;
+  width: min(440px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  background: var(--surface);
+  border: 1px solid var(--gray-200);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 24px;
+}
+.admin-modal__title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--text-heading);
+  margin-bottom: 8px;
+}
+.admin-modal__description {
+  color: var(--gray-600);
+  font-size: 0.94rem;
+  line-height: 1.55;
+  margin-bottom: 12px;
+}
+.admin-modal__content {
+  margin-top: 8px;
+}
+.admin-modal__error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(180, 35, 24, 0.08);
+  color: #B42318;
+  border: 1px solid rgba(180, 35, 24, 0.25);
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+[data-theme="dark"] .admin-modal__error {
+  color: #FF8A7A;
+  background: rgba(255, 138, 122, 0.1);
+  border-color: rgba(255, 138, 122, 0.3);
+}
+.admin-modal__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+}
+.admin-modal__confirm--danger {
+  background: #B42318;
+  color: #fff;
+  border-color: #B42318;
+}
+.admin-modal__confirm--danger:hover { background: #961c13; }
+.admin-modal__confirm--warning {
+  background: var(--goldenrod);
+  color: var(--navy);
+  border-color: var(--goldenrod);
+}
+.admin-modal__confirm--warning:hover { background: var(--goldenrod-700); }
+.admin-modal__confirm--neutral {
+  background: transparent;
+  color: var(--gray-800);
+  border: 1.5px solid var(--gray-200);
+}
+body.admin-modal-open { overflow: hidden; }
+
+/* Role modal radio cards */
+.admin-role-options {
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.admin-role-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1.5px solid var(--gray-200);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: border-color 0.18s var(--ease), box-shadow 0.18s var(--ease);
+}
+.admin-role-option:has(input:checked) {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.15);
+}
+.admin-role-option input { margin: 3px 0 0; flex-shrink: 0; }
+.admin-role-option__body { display: flex; flex-direction: column; gap: 2px; }
+.admin-role-option__title { font-weight: 700; color: var(--text-heading); font-size: 0.92rem; }
+.admin-role-option__desc { color: var(--gray-600); font-size: 0.84rem; line-height: 1.45; }
+
+@media (max-width: 480px) {
+  .admin-modal__actions {
+    flex-direction: column;
+  }
+  .admin-modal__actions .btn {
+    width: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-modal__panel,
+  .admin-modal__backdrop {
+    transition: none;
+    animation: none;
+  }
+}

@@ -219,15 +219,15 @@
             </div>
 
             <div class="admin-filters">
-              <label class="admin-field">
-                <span class="admin-field__label">Target type</span>
-                <select id="reportType">
+              <div class="admin-field">
+                <span class="admin-field__label" id="reportTypeLabel">Target type</span>
+                <select id="reportType" aria-labelledby="reportTypeLabel">
                   <option value="" selected>All types</option>
                   <option value="note">Note</option>
                   <option value="question">Question</option>
                   <option value="answer">Answer</option>
                 </select>
-              </label>
+              </div>
             </div>
 
             <div id="reportsTable"></div>
@@ -272,24 +272,24 @@
                 <span class="admin-field__label">Search username or email</span>
                 <input type="search" id="userSearch" maxlength="50" placeholder="Search users" />
               </label>
-              <label class="admin-field">
-                <span class="admin-field__label">Role</span>
-                <select id="userRole">
+              <div class="admin-field">
+                <span class="admin-field__label" id="userRoleLabel">Role</span>
+                <select id="userRole" aria-labelledby="userRoleLabel">
                   <option value="" selected>All roles</option>
                   <option value="viewer">Viewer</option>
                   <option value="limited">Limited</option>
                   <option value="verified">Verified</option>
                   <option value="admin">Admin</option>
                 </select>
-              </label>
-              <label class="admin-field">
-                <span class="admin-field__label">Status</span>
-                <select id="userStatus">
+              </div>
+              <div class="admin-field">
+                <span class="admin-field__label" id="userStatusLabel">Status</span>
+                <select id="userStatus" aria-labelledby="userStatusLabel">
                   <option value="" selected>All statuses</option>
                   <option value="active">Active</option>
                   <option value="suspended">Suspended</option>
                 </select>
-              </label>
+              </div>
               <button class="btn btn--primary btn--sm" type="button" id="userSearchBtn">Search</button>
             </div>
 
@@ -313,8 +313,52 @@
     </div>
   </footer>
 
+  <!-- ===================== ADMIN MODAL ===================== -->
+  <div class="admin-modal" id="adminModal" hidden>
+    <div class="admin-modal__backdrop" id="adminModalBackdrop"></div>
+    <div class="admin-modal__panel" role="dialog" aria-modal="true" tabindex="-1"
+         aria-labelledby="adminModalTitle" aria-describedby="adminModalDescription">
+      <h2 class="admin-modal__title" id="adminModalTitle"></h2>
+      <p class="admin-modal__description" id="adminModalDescription"></p>
+      <div class="admin-modal__content" id="adminModalContent" hidden></div>
+      <p class="admin-modal__error" id="adminModalError" role="alert" hidden></p>
+      <div class="admin-modal__actions">
+        <button class="btn btn--outline btn--sm" type="button" id="adminModalCancel">Cancel</button>
+        <button class="btn btn--primary btn--sm" type="button" id="adminModalConfirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <template id="adminRoleTemplate">
+    <fieldset class="admin-role-options">
+      <legend class="sr-only">New role</legend>
+      <label class="admin-role-option">
+        <input type="radio" name="adminRole" value="viewer" />
+        <span class="admin-role-option__body">
+          <span class="admin-role-option__title">Viewer</span>
+          <span class="admin-role-option__desc">Can browse and download notes.</span>
+        </span>
+      </label>
+      <label class="admin-role-option">
+        <input type="radio" name="adminRole" value="limited" />
+        <span class="admin-role-option__body">
+          <span class="admin-role-option__title">Limited</span>
+          <span class="admin-role-option__desc">Can upload notes and participate in Q&amp;A.</span>
+        </span>
+      </label>
+      <label class="admin-role-option">
+        <input type="radio" name="adminRole" value="verified" />
+        <span class="admin-role-option__body">
+          <span class="admin-role-option__title">Verified</span>
+          <span class="admin-role-option__desc">Contributor access, shown as a verified member.</span>
+        </span>
+      </label>
+    </fieldset>
+  </template>
+
   <!-- ===================== SCRIPTS ===================== -->
   <script src="js/api.js"></script>
+  <script src="js/community-shared.js"></script>
   <script src="js/auth-drawer.js"></script>
   <script src="js/script.js"></script>
   <script src="js/admin.js"></script>
