@@ -406,6 +406,15 @@ code (`privateUserIds` / `hiddenAuthorIds` in `routes/notes.js`,
 similar gating in `routes/users.js`), not by RLS, because most reads go
 through the anon client.
 
+**Archive columns (Phase 6):** `notes`, `questions`, and `answers` each
+have nullable `archived_at` (timestamptz) and `archived_by` (FK to
+`users.id`). Base migration: `handoff/phase6-archive-migration.sql`
+(already applied by the user). Counter trigger migration:
+`handoff/phase6-archive-counters-migration.sql` (user must apply).
+`questions.answers_count` is maintained by
+`public.update_question_answers_count()` as the count of non-archived
+answers.
+
 ### API reference
 
 All responses are JSON. Errors are `{ message: string }` with
@@ -520,7 +529,15 @@ all queries through `supabaseAdmin`; list endpoints use
 | `GET /stats` | `?range=7\|30\|90` (default `30`; invalid value -> 400 `{ message: 'Invalid range. Must be one of: 7, 30, 90.' }`); `{ range, generated_at, users: { total, admins, contributors, active, suspended, by_role: { viewer, limited, verified, admin } }, notes: { published, pending, rejected, all, oldest_pending_at, engagement: { views, downloads, likes, bookmarks } }, questions, answers, reports: { pending, resolved, dismissed, all, oldest_pending_at, by_target: { note, question, answer } }, schools, subjects, series: [{ date, users, notes, questions, answers, reports }], top_subjects: [{ subject_id, subject_name, count }], top_notes: [{ id, title, user_name, view_count, download_count, likes_count, bookmarks_count }] }`; no-cache, no-store |
 | `GET /notes` | `?status=pending\|published\|rejected\|all` (default pending), `?q=` title search; returns `{ notes, pagination, counts }` |
 | `PATCH /notes/:id/status` | Body `{ status: 'published' \| 'rejected' }` |
-| `DELETE /notes/:id` | Deletes note child rows (`likes`, `bookmarks`, `folder_items`), then the notes row + storage file; returns `storage_cleanup` |
+| `PATCH /notes/:id/archive` | Admin only | Soft-archives a note |
+| `PATCH /questions/:id/archive` | Admin only | Soft-archives a question |
+| `PATCH /answers/:id/archive` | Admin only | Soft-archives an answer |
+| `GET /questions` | `?status=all\|unanswered\|answered`, `?q=`; `{ questions, pagination, counts }` |
+| `GET /answers` | `?q=`; `{ answers, pagination, counts: { total } }` |
+| `GET /archive` | `?type=all\|note\|question\|answer`, `?q=`; `{ items, pagination, counts }` |
+| `POST /archive/:type/:id/restore` | Admin only | Restores archived item; answers need non-archived parent question |
+| `DELETE /archive/:type/:id` | Admin only | Permanent purge; returns `storage_cleanup` for notes |
+| `DELETE /notes/:id` | Auth (owner/admin) | Soft-archives the note (`archived_at`/`archived_by`); file remains for admin purge |
 | `GET /reports` | `?status=pending\|resolved\|dismissed\|all`, `?target_type=note\|question\|answer`; hydrates reporter + target; `{ reports, pagination, counts }` |
 | `PATCH /reports/:id` | Body `{ status: 'resolved' \| 'dismissed' }`; pending only; sets `resolved_by`, `resolved_at` |
 | `GET /users` | `?q=` (user_name/email), `?role=`, `?status=`; safe columns only; `{ users, pagination, counts: { roles, statuses } }` |
@@ -561,7 +578,7 @@ scripts** — all behavior lives in `public/js/*.js`.
 | `recent-activities.html` | Recent Activities | `recent-activities.js` | Signed-in user's activity feed |
 | `contributors.html` | Top Contributors | none (only api/auth-drawer/script) | Static mock leaderboard — not wired to data |
 | `about.html` | About | `about-team.js` (+ theme-logo, api, supabase.min, auth-gateway, auth-drawer, file-type-icons, community-shared, script.js) | About page + team cards |
-| `admin.html` | Admin | `admin.js` | Admin dashboard: analytics overview (needs attention, KPIs, activity trend, notes-by-status donut, users-by-role/top-subjects/reports-by-target bars, top notes), plus Notes (approve/reject/delete), Reports (resolve/dismiss), Users (role/status); gates non-admins |
+| `admin.html` | Admin | `admin.js` | Admin dashboard: analytics overview, Notes (approve/reject/archive), Reports (resolve/dismiss), Users (role/status), Q&A (questions/answers, archive), Archive (restore/purge); numbered pagination; gates non-admins |
 
 **Shared frontend modules (`public/js/`)**
 
@@ -702,6 +719,18 @@ scripts** — all behavior lives in `public/js/*.js`.
     returns 500). Engagement, top subjects, top notes, and daily series
     are aggregated in `routes/admin.js`. If the tables grow, move this
     aggregation into a Postgres RPC and have `/api/admin/stats` call it.
+20. **`questions.answers_count` trigger migration.** The trigger function
+    `public.update_question_answers_count()` now must be replaced by
+    `handoff/phase6-archive-counters-migration.sql` (user must apply)
+    so archived answers do not count. Until then, APIs recompute visible
+    counts in application code.
+21. **Admin list filtering moved to DB queries.** `/api/admin/questions`,
+    `/api/admin/answers`, and `/api/admin/archive` now use PostgREST
+    `.or()` and exact counts; archive `type=all` still merges three
+    tables in JS.
+22. **Polymorphic reports remain after purge.** Purging archived content
+    does not delete related `reports` rows; the Reports tab labels missing
+    targets. This is intentional.
 
 ---
 
@@ -806,6 +835,28 @@ Ordered by likely value; pick with the user before starting.
 ---
 
 ## Session log
+
+### 2026-12-18 — Archive, dedicated Q&A dashboard, numbered pagination
+
+- Added migration `handoff/phase6-archive-migration.sql` (idempotent,
+  transactional): nullable `archived_at`/`archived_by` on `notes`,
+  `questions`, `answers` plus partial indexes. Counts for visible
+  (non-archived) answers are computed in application code; DB triggers
+  keep raw counters.
+- New admin endpoints: `PATCH /api/admin/notes|questions|answers/:id/archive`,
+  `GET /api/admin/archive`, `POST /api/admin/archive/:type/:id/restore`,
+  `DELETE /api/admin/archive/:type/:id`, `GET /api/admin/questions`,
+  `GET /api/admin/answers`. Removed hard-delete `DELETE /api/admin/notes/:id`.
+- All owner/admin deletes in `routes/notes.js`, `routes/questions.js`,
+  `routes/answers.js` are now soft-archive. Archived rows excluded from
+  every public query (notes, questions, answers, users, stats, catalog,
+  folders, activities).
+- Reports hydration labels archived targets; Resolve/Dismiss unchanged.
+- Frontend: new `#qanda` and `#archive` tabs, numbered pager helper on
+  Notes, Reports, Users, Q&A, Archive. Notes delete action renamed Archive.
+- Verified: `node --check` on all changed JS, `git diff --check`.
+  Not checked: live browser/API flows (need admin session and DB migration applied).
+
 
 ### 2026-12-18 — Admin dashboard custom-select and confirmation-modal UX
 
