@@ -20,7 +20,7 @@
   const esc = ON.escapeHtml || ((s) => String(s ?? ''));
 
   const PAGE_LIMIT = 20;
-  const TAB_NAMES = ['dashboard', 'notes', 'reports', 'users'];
+  const TAB_NAMES = ['dashboard', 'notes', 'reports', 'users', 'qanda', 'archive'];
   const ASSIGNABLE_ROLES = ['viewer', 'limited', 'verified'];
 
   // ---------- DOM refs ----------
@@ -72,6 +72,50 @@
     }
   }
 
+  function renderNumberedPager(container, s) {
+    if (!container) return;
+    const total = s.total || 0;
+    const pages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+    const page = Math.floor((s.offset || 0) / PAGE_LIMIT) + 1;
+    container.hidden = total <= PAGE_LIMIT;
+    if (container.hidden) { container.innerHTML = ''; return; }
+    let start = Math.min(Math.max(1, page - 1), Math.max(1, pages - 3));
+    let end = Math.min(pages, start + 3);
+    if (end - start < 3) start = Math.max(1, end - 3);
+    let html = '<nav class="admin-pager__controls" aria-label="Pagination">';
+    html += `<button type="button" class="admin-pager__btn" data-page="first" ${page <= 1 ? 'disabled' : ''} aria-label="First page">«</button>`;
+    html += `<button type="button" class="admin-pager__btn" data-page="prev" ${page <= 1 ? 'disabled' : ''} aria-label="Previous page">‹</button>`;
+    for (let p = start; p <= end; p++) {
+      html += `<button type="button" class="admin-pager__btn${p === page ? ' is-current' : ''}" data-page="${p}" ${p === page ? 'aria-current="page"' : ''} aria-label="Go to page ${p}">${p}</button>`;
+    }
+    html += `<button type="button" class="admin-pager__btn" data-page="next" ${page >= pages ? 'disabled' : ''} aria-label="Next page">›</button>`;
+    html += `<button type="button" class="admin-pager__btn" data-page="last" ${page >= pages ? 'disabled' : ''} aria-label="Last page">»</button>`;
+    html += '</nav>';
+    html += `<span class="admin-pager__info">Page ${page} of ${pages} (${total} total)</span>`;
+    container.innerHTML = html;
+  }
+
+  function bindNumberedPager(container, s, loader) {
+    if (!container) return;
+    container.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-page]');
+      if (!btn || btn.disabled || s.loading) return;
+      const val = btn.getAttribute('data-page');
+      const total = s.total || 0;
+      const pages = Math.max(1, Math.ceil(total / PAGE_LIMIT));
+      const cur = Math.floor((s.offset || 0) / PAGE_LIMIT) + 1;
+      let next = cur;
+      if (val === 'first') next = 1;
+      else if (val === 'prev') next = Math.max(1, cur - 1);
+      else if (val === 'next') next = Math.min(pages, cur + 1);
+      else if (val === 'last') next = pages;
+      else { const n = parseInt(val, 10); if (Number.isFinite(n)) next = n; }
+      if (next === cur) return;
+      s.offset = (next - 1) * PAGE_LIMIT;
+      loader(false);
+    });
+  }
+
   function formatDate(iso) {
     if (!iso) return '—';
     const d = new Date(iso);
@@ -97,12 +141,14 @@
     tab: 'dashboard',
     adminId: null,
     busy: new Set(),
-    loaded: { dashboard: false, notes: false, reports: false, users: false },
+    loaded: { dashboard: false, notes: false, reports: false, users: false, qandaQuestions: false, qandaAnswers: false, archive: false },
     dashboardRange: 30,
     dashboardReqId: 0,
     notes: { status: 'pending', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
     reports: { status: 'pending', targetType: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
     users: { q: '', role: '', status: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
+    qanda: { subtab: 'questions', status: 'all', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
+    archive: { type: 'all', q: '', offset: 0, items: [], total: 0, hasMore: false, counts: null, loading: false, reqId: 0 },
   };
 
   // ---------- Admin confirmation modal ----------
@@ -129,7 +175,7 @@
   }
 
   function initAdminCustomSelects() {
-    const selects = [document.getElementById('reportType'), document.getElementById('userRole'), document.getElementById('userStatus')];
+    const selects = [document.getElementById('reportType'), document.getElementById('userRole'), document.getElementById('userStatus'), document.getElementById('qaSubtab'), document.getElementById('qaStatus'), document.getElementById('archiveType')];
     selects.forEach((select) => {
       if (!select) return;
       if (ON.shared && typeof ON.shared.initCustomSelect === 'function') {
@@ -421,6 +467,8 @@
     notes: document.getElementById('panel-notes'),
     reports: document.getElementById('panel-reports'),
     users: document.getElementById('panel-users'),
+    qanda: document.getElementById('panel-qanda'),
+    archive: document.getElementById('panel-archive'),
   };
 
   function tabFromHash() {
@@ -457,6 +505,8 @@
     if (name === 'notes') { if (!state.loaded.notes) loadNotes(true); }
     if (name === 'reports') { if (!state.loaded.reports) loadReports(true); }
     if (name === 'users') { if (!state.loaded.users) loadUsers(true); }
+    if (name === 'qanda') { if (!state.loaded.qandaQuestions && !state.loaded.qandaAnswers) loadQanda(true); }
+    if (name === 'archive') { if (!state.loaded.archive) loadArchive(true); }
   }
 
   // =====================================================
@@ -912,9 +962,6 @@
     search: document.getElementById('noteSearch'),
     searchBtn: document.getElementById('noteSearchBtn'),
     pager: document.getElementById('notesPager'),
-    prev: document.getElementById('notesPrev'),
-    next: document.getElementById('notesNext'),
-    pageInfo: document.getElementById('notesPageInfo'),
   };
 
   function notesEmptyHtml() {
@@ -969,7 +1016,7 @@
                 if (status !== 'rejected') {
                   actions.push(`<button type="button" class="btn btn--outline btn--sm" data-note-action="rejected" data-id="${esc(n.id)}">Reject</button>`);
                 }
-                actions.push(`<button type="button" class="btn btn--outline btn--sm admin-btn--danger" data-note-delete="${esc(n.id)}">Delete</button>`);
+                actions.push(`<button type="button" class="btn btn--outline btn--sm admin-btn--warning" data-note-archive="${esc(n.id)}">Archive</button>`);
                 return `
                   <tr>
                     <td>
@@ -991,14 +1038,7 @@
         </div>`;
     }
 
-    if (notesEls.pager) {
-      const pages = Math.max(1, Math.ceil((s.total || 0) / PAGE_LIMIT));
-      const page = Math.floor(s.offset / PAGE_LIMIT) + 1;
-      notesEls.pager.hidden = (s.total || 0) <= PAGE_LIMIT;
-      if (notesEls.pageInfo) notesEls.pageInfo.textContent = `Page ${page} of ${pages} (${s.total} total)`;
-      if (notesEls.prev) notesEls.prev.disabled = s.offset <= 0 || s.loading;
-      if (notesEls.next) notesEls.next.disabled = !s.hasMore || s.loading;
-    }
+    if (notesEls.pager) renderNumberedPager(notesEls.pager, s);
   }
 
   function renderNoteCounts(counts) {
@@ -1087,23 +1127,24 @@
     });
   }
 
-  async function deleteNote(id, btn) {
+  async function archiveNote(id, btn) {
     const note = state.notes.items.find((n) => String(n.id) === String(id));
     const title = (note && note.title) || 'Untitled note';
     await openAdminModal({
-      title: 'Delete this note permanently?',
-      message: `"${title}" and its uploaded file will be deleted, along with its likes, bookmarks, and folder entries. This cannot be undone.`,
-      confirmLabel: 'Delete permanently',
-      busyLabel: 'Deleting…',
-      tone: 'danger',
-      errorFallback: 'Could not delete the note.',
+      title: 'Archive this note?',
+      message: `"${title}" will be removed from public view and can be restored from the Archive tab.`,
+      confirmLabel: 'Archive note',
+      busyLabel: 'Archiving…',
+      tone: 'warning',
+      errorFallback: 'Could not archive the note.',
       onConfirm: async () => {
-        const key = `delete-note:${id}`;
+        const key = `archive-note:${id}`;
         if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
         try {
-          const res = await api.delete(`/admin/notes/${encodeURIComponent(id)}`, { auth: true });
-          flash(res.message || 'Note deleted.', Boolean(res.storage_cleanup === false));
+          await api.patch(`/admin/notes/${encodeURIComponent(id)}/archive`, {}, { auth: true });
+          flash('Note archived.', false);
           await reloadList(loadNotes, state.notes);
+          state.loaded.archive = false;
           state.loaded.dashboard = false;
         } finally {
           endBusy(key, btn);
@@ -1120,9 +1161,6 @@
     filterCards: document.getElementById('reportFilterCards'),
     type: document.getElementById('reportType'),
     pager: document.getElementById('reportsPager'),
-    prev: document.getElementById('reportsPrev'),
-    next: document.getElementById('reportsNext'),
-    pageInfo: document.getElementById('reportsPageInfo'),
   };
 
   function targetCell(r) {
@@ -1130,15 +1168,17 @@
     if (!t) {
       return `<span class="admin-table__missing">${esc(r.target_type || 'item')} #${esc(r.target_id)} was deleted or is missing.</span>`;
     }
+    const archivedLabel = t.archived ? ' <span class="admin-pill admin-pill--rejected">archived</span>' : '';
     if (t.type === 'note') {
-      return `<a class="admin-table__link" href="document-viewer.html?id=${encodeURIComponent(t.id)}">Note #${esc(t.id)}: ${esc(t.title || 'Untitled')}</a>`;
+      return `<a class="admin-table__link" href="document-viewer.html?id=${encodeURIComponent(t.id)}">Note #${esc(t.id)}: ${esc(t.title || 'Untitled')}</a>${archivedLabel}`;
     }
     if (t.type === 'question') {
-      return `<a class="admin-table__link" href="question.html?id=${encodeURIComponent(t.question_id)}">Question #${esc(t.question_id)}: ${esc(t.title || 'Untitled')}</a>`;
+      return `<a class="admin-table__link" href="question.html?id=${encodeURIComponent(t.question_id)}">Question #${esc(t.question_id)}: ${esc(t.title || 'Untitled')}</a>${archivedLabel}`;
     }
     const qid = t.question_id != null ? t.question_id : '';
+    const archivedLabel2 = t.archived ? ' <span class="admin-pill admin-pill--rejected">archived</span>' : '';
     return `
-      <a class="admin-table__link" href="question.html?id=${encodeURIComponent(qid)}">Answer #${esc(t.id)} on Question #${esc(qid)}</a>
+      <a class="admin-table__link" href="question.html?id=${encodeURIComponent(qid)}">Answer #${esc(t.id)} on Question #${esc(qid)}</a>${archivedLabel2}
       <span class="admin-table__sub">${esc(t.content_preview || '')}</span>`;
   }
 
@@ -1200,14 +1240,7 @@
         </div>`;
     }
 
-    if (reportsEls.pager) {
-      const pages = Math.max(1, Math.ceil((s.total || 0) / PAGE_LIMIT));
-      const page = Math.floor(s.offset / PAGE_LIMIT) + 1;
-      reportsEls.pager.hidden = (s.total || 0) <= PAGE_LIMIT;
-      if (reportsEls.pageInfo) reportsEls.pageInfo.textContent = `Page ${page} of ${pages} (${s.total} total)`;
-      if (reportsEls.prev) reportsEls.prev.disabled = s.offset <= 0 || s.loading;
-      if (reportsEls.next) reportsEls.next.disabled = !s.hasMore || s.loading;
-    }
+    if (reportsEls.pager) renderNumberedPager(reportsEls.pager, s);
   }
 
   function renderReportCounts(counts) {
@@ -1306,9 +1339,22 @@
     status: document.getElementById('userStatus'),
     searchBtn: document.getElementById('userSearchBtn'),
     pager: document.getElementById('usersPager'),
-    prev: document.getElementById('usersPrev'),
-    next: document.getElementById('usersNext'),
-    pageInfo: document.getElementById('usersPageInfo'),
+  };
+  const qandaEls = {
+    table: document.getElementById('qandaTable'),
+    search: document.getElementById('qaSearch'),
+    searchBtn: document.getElementById('qaSearchBtn'),
+    subtab: document.getElementById('qaSubtab'),
+    status: document.getElementById('qaStatus'),
+    statusField: document.getElementById('qaStatusField'),
+    pager: document.getElementById('qandaPager'),
+  };
+  const archiveEls = {
+    table: document.getElementById('archiveTable'),
+    search: document.getElementById('archiveSearch'),
+    searchBtn: document.getElementById('archiveSearchBtn'),
+    type: document.getElementById('archiveType'),
+    pager: document.getElementById('archivePager'),
   };
 
   function usersEmptyHtml() {
@@ -1384,14 +1430,7 @@
         </div>`;
     }
 
-    if (usersEls.pager) {
-      const pages = Math.max(1, Math.ceil((s.total || 0) / PAGE_LIMIT));
-      const page = Math.floor(s.offset / PAGE_LIMIT) + 1;
-      usersEls.pager.hidden = (s.total || 0) <= PAGE_LIMIT;
-      if (usersEls.pageInfo) usersEls.pageInfo.textContent = `Page ${page} of ${pages} (${s.total} total)`;
-      if (usersEls.prev) usersEls.prev.disabled = s.offset <= 0 || s.loading;
-      if (usersEls.next) usersEls.next.disabled = !s.hasMore || s.loading;
-    }
+    if (usersEls.pager) renderNumberedPager(usersEls.pager, s);
   }
 
   function renderUserCounts(counts) {
@@ -1526,6 +1565,310 @@
   }
 
   // =====================================================
+  // Q&A DASHBOARD
+  // =====================================================
+  function renderQandaTable() {
+    const s = state.qanda;
+    if (s.loading && !s.items.length) {
+      qandaEls.table.innerHTML = '<p class="admin-empty">Loading&hellip;</p>';
+      return;
+    }
+    if (!s.items.length) {
+      qandaEls.table.innerHTML = '<p class="admin-empty">No items found.</p>';
+    } else if (s.subtab === 'questions') {
+      qandaEls.table.innerHTML = `
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Title</th><th>Author</th><th>Status</th><th>Answers</th><th>Likes</th><th>Date</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${s.items.map((q) => `
+                <tr>
+                  <td><a class="admin-table__link" href="question.html?id=${encodeURIComponent(q.id)}">${esc(q.title || 'Untitled')}</a></td>
+                  <td>${esc(q.author || 'Unknown')}</td>
+                  <td><span class="admin-pill admin-pill--${esc(q.status || 'unanswered')}">${esc(q.status || 'unanswered')}</span></td>
+                  <td>${esc(q.answers_count || 0)}</td>
+                  <td>${esc(q.likes_count || 0)}</td>
+                  <td>${esc(formatDate(q.created_at))}</td>
+                  <td><div class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm admin-btn--warning" data-qa-archive-question="${esc(q.id)}">Archive</button></div></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    } else {
+      qandaEls.table.innerHTML = `
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Snippet</th><th>Author</th><th>Parent question</th><th>Accepted</th><th>Likes</th><th>Date</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${s.items.map((a) => `
+                <tr>
+                  <td>${esc(a.content_preview || '')}</td>
+                  <td>${esc(a.author || 'Unknown')}</td>
+                  <td><a class="admin-table__link" href="question.html?id=${encodeURIComponent(a.question_id)}">${esc(a.question_title || 'Question')}</a></td>
+                  <td>${a.is_accepted ? 'Yes' : '—'}</td>
+                  <td>${esc(a.likes_count || 0)}</td>
+                  <td>${esc(formatDate(a.created_at))}</td>
+                  <td><div class="admin-table__actions"><button type="button" class="btn btn--outline btn--sm admin-btn--warning" data-qa-archive-answer="${esc(a.id)}">Archive</button></div></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    if (qandaEls.pager) renderNumberedPager(qandaEls.pager, s);
+  }
+
+  function renderQandaCounts(counts) {
+    if (!counts) return;
+    document.querySelectorAll('[data-qa-count]').forEach((el) => {
+      const key = el.getAttribute('data-qa-count');
+      const map = { questions: counts.total, unanswered: counts.unanswered, answered: counts.answered, answers: counts.answers };
+      el.textContent = String(map[key] ?? 0);
+    });
+  }
+
+  async function loadQanda(reset) {
+    const s = state.qanda;
+    const reqId = ++s.reqId;
+    s.loading = true;
+    if (reset) s.offset = 0;
+    if (reset) renderQandaTable();
+    try {
+      if (s.subtab === 'questions') {
+        const params = new URLSearchParams({ status: s.status || 'all', limit: PAGE_LIMIT, offset: s.offset });
+        if (s.q) params.set('q', s.q);
+        const data = await api.get(`/admin/questions?${params.toString()}`, { auth: true });
+        if (reqId !== s.reqId) return;
+        s.items = Array.isArray(data.questions) ? data.questions : [];
+        s.total = (data.pagination && data.pagination.total) || s.items.length;
+        s.hasMore = Boolean(data.pagination && data.pagination.has_more);
+        s.counts = data.counts || s.counts;
+        state.loaded.qandaQuestions = true;
+      } else {
+        const params = new URLSearchParams({ limit: PAGE_LIMIT, offset: s.offset });
+        if (s.q) params.set('q', s.q);
+        const data = await api.get(`/admin/answers?${params.toString()}`, { auth: true });
+        if (reqId !== s.reqId) return;
+        s.items = Array.isArray(data.answers) ? data.answers : [];
+        s.total = (data.pagination && data.pagination.total) || s.items.length;
+        s.hasMore = Boolean(data.pagination && data.pagination.has_more);
+        state.loaded.qandaAnswers = true;
+      }
+      // Always refresh count cards from the questions endpoint.
+      try {
+        const cdata = await api.get(`/admin/questions?status=all&limit=1&offset=0`, { auth: true });
+        if (reqId !== s.reqId) return;
+        s.counts = cdata.counts || s.counts;
+      } catch (e) { /* ignore */ }
+      if (reqId !== s.reqId) return;
+      renderQandaCounts(s.counts);
+    } catch (err) {
+      if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
+      if (reqId !== s.reqId) return;
+      s.items = [];
+      qandaEls.table.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load Q&A.'))}</p>`;
+    } finally {
+      if (reqId === s.reqId) {
+        s.loading = false;
+        renderQandaTable();
+      }
+    }
+  }
+
+  // =====================================================
+  // ARCHIVE
+  // =====================================================
+  function archiveDetails(it) {
+    const c = it.context || {};
+    if (it.type === 'note') {
+      return `Status: ${c.status || 'unknown'}; ${c.has_file ? 'has file' : 'no file'}`;
+    }
+    if (it.type === 'question') {
+      return `Status: ${c.status || 'unknown'}`;
+    }
+    const parent = c.question_title || `Question #${c.question_id || ''}`;
+    const parentState = c.question_archived ? ' (parent archived)' : '';
+    const accepted = c.is_accepted ? 'accepted' : 'not accepted';
+    return `Parent: ${parent}${parentState}; ${accepted}; ${c.likes_count || 0} likes`;
+  }
+
+  function renderArchiveTable() {
+    const s = state.archive;
+    if (s.loading && !s.items.length) {
+      archiveEls.table.innerHTML = '<p class="admin-empty">Loading&hellip;</p>';
+      return;
+    }
+    if (!s.items.length) {
+      archiveEls.table.innerHTML = '<p class="admin-empty">No archived items.</p>';
+    } else {
+      archiveEls.table.innerHTML = `
+        <div class="admin-table-wrap">
+          <table class="admin-table">
+            <thead><tr><th>Type</th><th>Item</th><th>Author</th><th>Archived date</th><th>Archived by</th><th>Details</th><th>Actions</th></tr></thead>
+            <tbody>
+              ${s.items.map((it) => `
+                <tr>
+                  <td><span class="admin-pill admin-pill--${esc(it.type)}">${esc(it.type)}</span></td>
+                  <td>${esc(it.title || '')}</td>
+                  <td>${esc(it.author || 'Unknown')}</td>
+                  <td>${esc(formatDate(it.archived_at))}</td>
+                  <td>${esc((it.archived_by && it.archived_by.user_name) || 'Unknown')}</td>
+                  <td>${esc(archiveDetails(it))}</td>
+                  <td><div class="admin-table__actions">
+                    <button type="button" class="btn btn--outline btn--sm" data-archive-restore="${esc(it.type)}:${esc(it.id)}" ${it.type === 'answer' && it.context && it.context.question_archived ? 'disabled title="Restore the parent question first."' : ''}>Restore</button>
+                    <button type="button" class="btn btn--outline btn--sm admin-btn--danger" data-archive-purge="${esc(it.type)}:${esc(it.id)}">Delete permanently</button>
+                  </div></td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    if (archiveEls.pager) renderNumberedPager(archiveEls.pager, s);
+  }
+
+  async function loadArchive(reset) {
+    const s = state.archive;
+    const reqId = ++s.reqId;
+    s.loading = true;
+    if (reset) s.offset = 0;
+    if (reset) renderArchiveTable();
+    try {
+      const params = new URLSearchParams({ type: s.type, limit: PAGE_LIMIT, offset: s.offset });
+      if (s.q) params.set('q', s.q);
+      const data = await api.get(`/admin/archive?${params.toString()}`, { auth: true });
+      s.items = Array.isArray(data.items) ? data.items : [];
+      s.total = (data.pagination && data.pagination.total) || 0;
+      s.hasMore = Boolean(data.pagination && data.pagination.has_more);
+      s.counts = data.counts || null;
+      if (s.counts && archiveEls.type) {
+        Array.from(archiveEls.type.options).forEach((opt) => {
+          const base = opt.value === 'all' ? 'All' : opt.value.charAt(0).toUpperCase() + opt.value.slice(1) + 's';
+          const count = s.counts[opt.value];
+          opt.textContent = typeof count === 'number' ? `${base} (${count})` : base;
+        });
+        archiveEls.type.refreshCselect?.();
+      }
+      state.loaded.archive = true;
+    } catch (err) {
+      if (err && err.status === 403) { showGate('Admins only', 'This account does not have admin access.', false); return; }
+      if (reqId !== s.reqId) return;
+      s.items = [];
+      archiveEls.table.innerHTML = `<p class="admin-empty">${esc(errMessage(err, 'Could not load archive.'))}</p>`;
+    } finally {
+      if (reqId === s.reqId) {
+        s.loading = false;
+        renderArchiveTable();
+      }
+    }
+  }
+
+  async function archiveAction(type, id, btn, mode) {
+    const key = `${mode}-${type}-${id}`;
+    if (mode === 'restore') {
+      await openAdminModal({
+        title: 'Restore this item?',
+        message: 'It will return to public view.',
+        confirmLabel: 'Restore',
+        busyLabel: 'Restoring…',
+        tone: 'warning',
+        errorFallback: 'Could not restore item.',
+        onConfirm: async () => {
+          if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+          try {
+            await api.post(`/admin/archive/${encodeURIComponent(type)}/${encodeURIComponent(id)}/restore`, {}, { auth: true });
+            flash('Item restored.', false);
+            await reloadList(loadArchive, state.archive);
+            state.loaded.dashboard = false;
+            state.loaded.notes = false;
+            state.loaded.qandaQuestions = false;
+            state.loaded.qandaAnswers = false;
+          } finally {
+            endBusy(key, btn);
+          }
+        },
+      });
+      return;
+    }
+
+    await openAdminModal({
+      title: 'Delete permanently?',
+      message: 'This cannot be undone. Notes also delete the uploaded file.',
+      confirmLabel: 'Delete permanently',
+      busyLabel: 'Deleting…',
+      tone: 'danger',
+      errorFallback: 'Could not delete item.',
+      onConfirm: async () => {
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          const data = await api.delete(`/admin/archive/${encodeURIComponent(type)}/${encodeURIComponent(id)}`, { auth: true });
+          if (data && data.storage_cleanup === false) {
+            flash((data.message || 'Item permanently deleted.') + ' File cleanup failed.', true);
+          } else {
+            flash((data && data.message) || 'Item permanently deleted.', false);
+          }
+          await reloadList(loadArchive, state.archive);
+          state.loaded.dashboard = false;
+          state.loaded.notes = false;
+          state.loaded.qandaQuestions = false;
+          state.loaded.qandaAnswers = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
+  }
+
+  async function archiveQandaQuestion(id, btn) {
+    const q = state.qanda.items.find((x) => String(x.id) === String(id));
+    const title = (q && q.title) || 'Question';
+    await openAdminModal({
+      title: 'Archive this question?',
+      message: `"${title}" will move to Archive and can be restored there. Its answers leave public view but are not archived.`,
+      confirmLabel: 'Archive question',
+      busyLabel: 'Archiving…',
+      tone: 'warning',
+      errorFallback: 'Could not archive the question.',
+      onConfirm: async () => {
+        const key = `archive-q:${id}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          await api.patch(`/admin/questions/${encodeURIComponent(id)}/archive`, {}, { auth: true });
+          flash('Question archived.', false);
+          await reloadList(loadQanda, state.qanda);
+          state.loaded.archive = false;
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
+  }
+
+  async function archiveQandaAnswer(id, btn) {
+    const a = state.qanda.items.find((x) => String(x.id) === String(id));
+    await openAdminModal({
+      title: 'Archive this answer?',
+      message: 'This answer will leave public view and move to Archive where it can be restored.',
+      confirmLabel: 'Archive answer',
+      busyLabel: 'Archiving…',
+      tone: 'warning',
+      errorFallback: 'Could not archive the answer.',
+      onConfirm: async () => {
+        const key = `archive-a:${id}`;
+        if (!beginBusy(key, btn)) throw new Error('This action is already in progress.');
+        try {
+          await api.patch(`/admin/answers/${encodeURIComponent(id)}/archive`, {}, { auth: true });
+          flash('Answer archived.', false);
+          await reloadList(loadQanda, state.qanda);
+          state.loaded.archive = false;
+          state.loaded.dashboard = false;
+        } finally {
+          endBusy(key, btn);
+        }
+      },
+    });
+  }
+
+  // =====================================================
   // EVENT WIRING (only after admin check passes)
   // =====================================================
   function bindEvents() {
@@ -1587,15 +1930,6 @@
     };
     notesEls.searchBtn && notesEls.searchBtn.addEventListener('click', noteSearch);
     notesEls.search && notesEls.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') noteSearch(); });
-    notesEls.prev && notesEls.prev.addEventListener('click', () => {
-      state.notes.offset = Math.max(0, state.notes.offset - PAGE_LIMIT);
-      loadNotes(false);
-    });
-    notesEls.next && notesEls.next.addEventListener('click', () => {
-      if (!state.notes.hasMore) return;
-      state.notes.offset += PAGE_LIMIT;
-      loadNotes(false);
-    });
     notesEls.table && notesEls.table.addEventListener('click', (e) => {
       const emptyFilter = e.target.closest('[data-empty-note-filter]');
       if (emptyFilter) {
@@ -1615,8 +1949,8 @@
         noteAction(statusBtn.getAttribute('data-id'), statusBtn.getAttribute('data-note-action'), statusBtn);
         return;
       }
-      const delBtn = e.target.closest('[data-note-delete]');
-      if (delBtn) deleteNote(delBtn.getAttribute('data-note-delete'), delBtn);
+      const archBtn = e.target.closest('[data-note-archive]');
+      if (archBtn) archiveNote(archBtn.getAttribute('data-note-archive'), archBtn).catch((err) => flash(errMessage(err, 'Could not archive note.'), true));
     });
 
     // Reports
@@ -1627,15 +1961,6 @@
     reportsEls.type && reportsEls.type.addEventListener('change', () => {
       state.reports.targetType = reportsEls.type.value || '';
       loadReports(true);
-    });
-    reportsEls.prev && reportsEls.prev.addEventListener('click', () => {
-      state.reports.offset = Math.max(0, state.reports.offset - PAGE_LIMIT);
-      loadReports(false);
-    });
-    reportsEls.next && reportsEls.next.addEventListener('click', () => {
-      if (!state.reports.hasMore) return;
-      state.reports.offset += PAGE_LIMIT;
-      loadReports(false);
     });
     reportsEls.table && reportsEls.table.addEventListener('click', (e) => {
       const emptyFilter = e.target.closest('[data-empty-report-filter]');
@@ -1668,15 +1993,6 @@
       state.users.status = usersEls.status.value || '';
       loadUsers(true);
     });
-    usersEls.prev && usersEls.prev.addEventListener('click', () => {
-      state.users.offset = Math.max(0, state.users.offset - PAGE_LIMIT);
-      loadUsers(false);
-    });
-    usersEls.next && usersEls.next.addEventListener('click', () => {
-      if (!state.users.hasMore) return;
-      state.users.offset += PAGE_LIMIT;
-      loadUsers(false);
-    });
     usersEls.table && usersEls.table.addEventListener('click', (e) => {
       if (e.target.closest('[data-empty-user-clear]')) {
         state.users.q = '';
@@ -1696,6 +2012,76 @@
       const roleBtn = e.target.closest('[data-user-role-edit]');
       if (roleBtn) {
         openUserRoleModal(roleBtn.getAttribute('data-user-role-edit'), roleBtn);
+        return;
+      }
+    });
+
+    bindNumberedPager(notesEls.pager, state.notes, (r) => loadNotes(false));
+    bindNumberedPager(reportsEls.pager, state.reports, (r) => loadReports(false));
+    bindNumberedPager(usersEls.pager, state.users, (r) => loadUsers(false));
+
+    // Q&A
+    function syncQaStatusField() {
+      const show = (state.qanda.subtab || 'questions') === 'questions';
+      if (qandaEls.statusField) qandaEls.statusField.style.display = show ? '' : 'none';
+    }
+    if (qandaEls.subtab) {
+      qandaEls.subtab.addEventListener('change', () => {
+        state.qanda.subtab = qandaEls.subtab.value || 'questions';
+        state.qanda.offset = 0;
+        syncQaStatusField();
+        loadQanda(true);
+      });
+    }
+    syncQaStatusField();
+    if (qandaEls.status) {
+      qandaEls.status.addEventListener('change', () => {
+        state.qanda.status = qandaEls.status.value || 'all';
+        state.qanda.offset = 0;
+        loadQanda(true);
+      });
+    }
+    const qaSearch = () => {
+      state.qanda.q = (qandaEls.search && qandaEls.search.value || '').trim().slice(0, 50);
+      loadQanda(true);
+    };
+    qandaEls.searchBtn && qandaEls.searchBtn.addEventListener('click', qaSearch);
+    qandaEls.search && qandaEls.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') qaSearch(); });
+    bindNumberedPager(qandaEls.pager, state.qanda, (r) => loadQanda(false));
+    qandaEls.table && qandaEls.table.addEventListener('click', (e) => {
+      const aq = e.target.closest('[data-qa-archive-question]');
+      if (aq) { archiveQandaQuestion(aq.getAttribute('data-qa-archive-question'), aq).catch((err) => flash(errMessage(err, 'Could not archive question.'), true)); return; }
+      const aa = e.target.closest('[data-qa-archive-answer]');
+      if (aa) { archiveQandaAnswer(aa.getAttribute('data-qa-archive-answer'), aa).catch((err) => flash(errMessage(err, 'Could not archive answer.'), true)); return; }
+    });
+
+    // Archive
+    if (archiveEls.type) {
+      archiveEls.type.addEventListener('change', () => {
+        state.archive.type = archiveEls.type.value || 'all';
+        loadArchive(true);
+      });
+    }
+    const archSearch = () => {
+      state.archive.q = (archiveEls.search && archiveEls.search.value || '').trim().slice(0, 50);
+      loadArchive(true);
+    };
+    archiveEls.searchBtn && archiveEls.searchBtn.addEventListener('click', archSearch);
+    archiveEls.search && archiveEls.search.addEventListener('keydown', (e) => { if (e.key === 'Enter') archSearch(); });
+    bindNumberedPager(archiveEls.pager, state.archive, (r) => loadArchive(false));
+    archiveEls.table && archiveEls.table.addEventListener('click', (e) => {
+      const restore = e.target.closest('[data-archive-restore]');
+      if (restore) {
+        const val = restore.getAttribute('data-archive-restore');
+        const [type, id] = val.split(':');
+        archiveAction(type, id, restore, 'restore').catch((err) => flash(errMessage(err, 'Could not restore item.'), true));
+        return;
+      }
+      const purge = e.target.closest('[data-archive-purge]');
+      if (purge) {
+        const val = purge.getAttribute('data-archive-purge');
+        const [type, id] = val.split(':');
+        archiveAction(type, id, purge, 'purge').catch((err) => flash(errMessage(err, 'Could not delete item.'), true));
         return;
       }
     });

@@ -151,6 +151,8 @@
             <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="notes">Notes</button>
             <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="reports">Reports</button>
             <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="users">Users</button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="qanda">Q&A</button>
+            <button class="admin-tab" type="button" role="tab" aria-selected="false" data-tab="archive">Archive</button>
           </div>
 
           <!-- ========== DASHBOARD PANEL ========== -->
@@ -190,11 +192,7 @@
             </div>
 
             <div id="notesTable"></div>
-            <div class="admin-pager" id="notesPager" hidden>
-              <button class="btn btn--outline btn--sm" type="button" id="notesPrev">Prev</button>
-              <span class="admin-pager__info" id="notesPageInfo"></span>
-              <button class="btn btn--outline btn--sm" type="button" id="notesNext">Next</button>
-            </div>
+            <div class="admin-pager" id="notesPager" hidden></div>
           </section>
 
           <!-- ========== REPORTS PANEL ========== -->
@@ -231,11 +229,7 @@
             </div>
 
             <div id="reportsTable"></div>
-            <div class="admin-pager" id="reportsPager" hidden>
-              <button class="btn btn--outline btn--sm" type="button" id="reportsPrev">Prev</button>
-              <span class="admin-pager__info" id="reportsPageInfo"></span>
-              <button class="btn btn--outline btn--sm" type="button" id="reportsNext">Next</button>
-            </div>
+            <div class="admin-pager" id="reportsPager" hidden></div>
           </section>
 
           <!-- ========== USERS PANEL ========== -->
@@ -294,11 +288,78 @@
             </div>
 
             <div id="usersTable"></div>
-            <div class="admin-pager" id="usersPager" hidden>
-              <button class="btn btn--outline btn--sm" type="button" id="usersPrev">Prev</button>
-              <span class="admin-pager__info" id="usersPageInfo"></span>
-              <button class="btn btn--outline btn--sm" type="button" id="usersNext">Next</button>
+            <div class="admin-pager" id="usersPager" hidden></div>
+          </section>
+
+          <!-- ========== Q&A PANEL ========== -->
+          <section class="admin-panel" id="panel-qanda" role="tabpanel" aria-label="Q&A" hidden>
+            <div class="admin-count-cards" id="qandaCountCards" aria-label="Q&A counts">
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Questions</span>
+                <span class="admin-count-card__value" data-qa-count="questions">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Unanswered</span>
+                <span class="admin-count-card__value" data-qa-count="unanswered">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Answered</span>
+                <span class="admin-count-card__value" data-qa-count="answered">&mdash;</span>
+              </div>
+              <div class="admin-count-card">
+                <span class="admin-count-card__label">Answers</span>
+                <span class="admin-count-card__value" data-qa-count="answers">&mdash;</span>
+              </div>
             </div>
+
+            <div class="admin-filters">
+              <div class="admin-field">
+                <span class="admin-field__label" id="qaSubtabLabel">List</span>
+                <select id="qaSubtab" aria-labelledby="qaSubtabLabel">
+                  <option value="questions" selected>Questions</option>
+                  <option value="answers">Answers</option>
+                </select>
+              </div>
+              <div class="admin-field" id="qaStatusField">
+                <span class="admin-field__label" id="qaStatusLabel">Status</span>
+                <select id="qaStatus" aria-labelledby="qaStatusLabel">
+                  <option value="all" selected>All</option>
+                  <option value="unanswered">Unanswered</option>
+                  <option value="answered">Answered</option>
+                </select>
+              </div>
+              <label class="admin-field admin-field--grow">
+                <span class="admin-field__label">Search</span>
+                <input type="search" id="qaSearch" maxlength="50" placeholder="Search Q&A" />
+              </label>
+              <button class="btn btn--primary btn--sm" type="button" id="qaSearchBtn">Search</button>
+            </div>
+
+            <div id="qandaTable"></div>
+            <div class="admin-pager" id="qandaPager" hidden></div>
+          </section>
+
+          <!-- ========== ARCHIVE PANEL ========== -->
+          <section class="admin-panel" id="panel-archive" role="tabpanel" aria-label="Archive" hidden>
+            <div class="admin-filters">
+              <div class="admin-field">
+                <span class="admin-field__label" id="archiveTypeLabel">Type</span>
+                <select id="archiveType" aria-labelledby="archiveTypeLabel">
+                  <option value="all" selected>All</option>
+                  <option value="note">Notes</option>
+                  <option value="question">Questions</option>
+                  <option value="answer">Answers</option>
+                </select>
+              </div>
+              <label class="admin-field admin-field--grow">
+                <span class="admin-field__label">Search</span>
+                <input type="search" id="archiveSearch" maxlength="50" placeholder="Search archive" />
+              </label>
+              <button class="btn btn--primary btn--sm" type="button" id="archiveSearchBtn">Search</button>
+            </div>
+
+            <div id="archiveTable"></div>
+            <div class="admin-pager" id="archivePager" hidden></div>
           </section>
 
         </div>
