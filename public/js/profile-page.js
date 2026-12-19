@@ -286,6 +286,7 @@
     els.collectionAddPicker = $('collectionAddPicker');
     els.collectionPickerList = $('collectionPickerList');
     els.collectionPickerError = $('collectionPickerError');
+    els.collectionPickerStatus = $('collectionPickerStatus');
     els.collectionAddConfirmBtn = $('collectionAddConfirmBtn');
     els.collectionAddCancelBtn = $('collectionAddCancelBtn');
   }
@@ -1676,15 +1677,16 @@
         const count = Number(f.note_count) || 0;
         const name = f.folder_name || 'Untitled';
         return (
-          '<li class="bookmark-row">' +
-            '<button class="bookmark-row__open" type="button" data-open-folder="' + escapeHtml(String(f.id)) + '">' +
-              '<span class="bookmark-row__icon bookmark-color-1" aria-hidden="true">' + SVG_FOLDER_ICON + '</span>' +
-              '<span class="bookmark-row__body">' +
-                '<span class="bookmark-row__title">' + escapeHtml(name) + '</span>' +
-                '<span class="bookmark-row__sub">' + count + ' note' + (count === 1 ? '' : 's') + '</span>' +
+          '<li class="collection-card">' +
+            '<button class="collection-card__open" type="button" data-open-folder="' + escapeHtml(String(f.id)) + '">' +
+              '<span class="collection-card__icon" aria-hidden="true">' + SVG_FOLDER_ICON + '</span>' +
+              '<span class="collection-card__body">' +
+                '<span class="collection-card__title">' + escapeHtml(name) + '</span>' +
+                '<span class="collection-card__count">' + count + ' note' + (count === 1 ? '' : 's') + '</span>' +
               '</span>' +
+              '<span class="collection-card__chevron" aria-hidden="true">' + SVG_CHEVRON_ICON + '</span>' +
             '</button>' +
-            '<button class="bookmark-row__menu bookmark-row__menu--danger" type="button" data-delete-folder="' + escapeHtml(String(f.id)) + '" aria-label="Delete collection: ' + escapeHtml(name) + '">' + SVG_TRASH_ICON + '</button>' +
+            '<button class="collection-card__delete" type="button" data-delete-folder="' + escapeHtml(String(f.id)) + '" aria-label="Delete collection: ' + escapeHtml(name) + '">' + SVG_TRASH_ICON + '</button>' +
           '</li>'
         );
       }).join('');
@@ -1938,6 +1940,7 @@
       const sub = [subject, school].filter(Boolean).join(' · ') || 'Note';
       return (
         '<li class="collection-note-row">' +
+          '<span class="collection-note-row__icon" aria-hidden="true">' + SVG_NOTE_ICON + '</span>' +
           '<button class="collection-note-row__open" type="button" data-open-collection-note="' + escapeHtml(String(n.id)) + '">' +
             '<span class="collection-note-row__body">' +
               '<span class="collection-note-row__title">' + escapeHtml(n.title || 'Untitled') + '</span>' +
@@ -2003,11 +2006,13 @@
           '<div class="collection-picker-row__body">' +
             '<p class="collection-picker-row__title">' + escapeHtml(n.title || 'Untitled') + '</p>' +
             '<p class="collection-picker-row__sub">' + escapeHtml(subject) + '</p>' +
+            (already ? '<span class="collection-picker-badge">Already in this collection</span>' : '') +
           '</div>' +
         '</li>'
       );
     }).join('');
     setPickerError('');
+    if (els.collectionPickerStatus) { els.collectionPickerStatus.hidden = true; els.collectionPickerStatus.textContent = ''; }
     updatePickerAddState();
   }
 
@@ -2017,10 +2022,15 @@
     const noneSelectable = selectable.length === 0;
     const selected = els.collectionPickerList.querySelectorAll('input[data-picker-check]:checked:not([disabled])');
     els.collectionAddConfirmBtn.disabled = noneSelectable || selected.length === 0;
-    if (noneSelectable && userNotesForPicker.length > 0 && !els.collectionPickerError.textContent) {
-      setPickerError('All your published uploads are already in this collection.');
-    } else if (!noneSelectable && els.collectionPickerError.textContent === 'All your published uploads are already in this collection.') {
-      setPickerError('');
+    const allAlready = noneSelectable && userNotesForPicker.length > 0;
+    if (allAlready) {
+      if (els.collectionPickerStatus) {
+        els.collectionPickerStatus.textContent = 'All your published uploads are already in this collection.';
+        els.collectionPickerStatus.hidden = false;
+      }
+    } else if (els.collectionPickerStatus) {
+      els.collectionPickerStatus.hidden = true;
+      els.collectionPickerStatus.textContent = '';
     }
   }
 
@@ -2052,7 +2062,21 @@
       return;
     }
     setPickerError('');
-    if (els.collectionAddConfirmBtn) els.collectionAddConfirmBtn.disabled = true;
+    if (els.collectionPickerStatus) { els.collectionPickerStatus.hidden = true; els.collectionPickerStatus.textContent = ''; }
+
+    // Saving feedback.
+    const confirmBtn = els.collectionAddConfirmBtn;
+    const originalLabel = confirmBtn ? confirmBtn.textContent : '';
+    if (confirmBtn) {
+      confirmBtn.disabled = true;
+      confirmBtn.setAttribute('aria-busy', 'true');
+      confirmBtn.textContent = 'Adding…';
+    }
+    // Disable picker controls while in flight.
+    const pickerChecks = els.collectionPickerList.querySelectorAll('input[data-picker-check]');
+    pickerChecks.forEach((c) => { c.disabled = true; });
+    if (els.collectionAddCancelBtn) els.collectionAddCancelBtn.disabled = true;
+
     const folderId = activeCollection.id;
     const seq = collectionLoadSeq;
 
@@ -2069,27 +2093,50 @@
         }
       });
     } finally {
-      // Always refresh notes, picker state, subtitle, collections list and
-      // counts after the requests settle so partial adds are never hidden.
-      if (activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq) {
-        await loadCollectionNotes(folderId, seq);
-        const ok = await refreshCollections();
-        if (!ok) setCollectionNotesError('Could not refresh collections.');
+      // Restore button.
+      if (confirmBtn) {
+        confirmBtn.disabled = false;
+        confirmBtn.removeAttribute('aria-busy');
+        confirmBtn.textContent = originalLabel || 'Add Selected';
       }
-      if (els.collectionAddConfirmBtn) els.collectionAddConfirmBtn.disabled = false;
+      if (els.collectionAddCancelBtn) els.collectionAddCancelBtn.disabled = false;
+
+      // Always refresh collections list (and sidebar counts) even if modal
+      // was closed during saving.
+      await refreshCollections();
+
+      // Only reload modal notes when the modal is still open for the same
+      // folder/session.
+      const stillOpen = activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq;
+      if (stillOpen) {
+        await loadCollectionNotes(folderId, seq);
+      }
     }
 
-    if (activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq) {
+    const stillOpen = activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq;
+    if (stillOpen) {
       if (failed === 0) {
         if (els.collectionAddPicker) els.collectionAddPicker.hidden = true;
-        if (els.collectionAddNotesBtn) els.collectionAddNotesBtn.setAttribute('aria-expanded', 'false');
+        if (els.collectionAddNotesBtn) {
+          els.collectionAddNotesBtn.setAttribute('aria-expanded', 'false');
+          els.collectionAddNotesBtn.focus();
+        }
         setPickerError('');
+        if (els.collectionPickerStatus) { els.collectionPickerStatus.hidden = true; els.collectionPickerStatus.textContent = ''; }
       } else if (failed < ids.length) {
         setPickerError('Some notes could not be added. Check the list and try again.');
+        if (els.collectionPickerStatus) { els.collectionPickerStatus.hidden = true; els.collectionPickerStatus.textContent = ''; }
       } else {
         setPickerError((firstError && firstError.message) || 'Could not add notes to this collection.');
       }
       updatePickerAddState();
+      // Keep focus inside the dialog.
+      if (els.collectionModal && !els.collectionModal.hidden) {
+        const target = els.collectionAddNotesBtn || els.collectionClose;
+        if (target && typeof target.focus === 'function') {
+          try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+        }
+      }
     }
   }
 
@@ -2107,18 +2154,29 @@
     const folderId = activeCollection.id;
     const seq = collectionLoadSeq;
     setCollectionNotesError('');
+    let ok = true;
     try {
       await api.delete('/folders/' + encodeURIComponent(folderId) + '/items/' + encodeURIComponent(noteId), { auth: true });
     } catch (err) {
+      ok = false;
       console.error('[profile] removeFromCollection failed:', err);
       if (seq === collectionLoadSeq && activeCollection) {
         setCollectionNotesError((err && err.message) || 'Could not remove note from collection.');
       }
-    } finally {
-      if (activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq) {
-        await loadCollectionNotes(folderId, seq);
-        const ok = await refreshCollections();
-        if (!ok) setCollectionNotesError('Could not refresh collections.');
+    }
+    // Always refresh collections list and counts.
+    await refreshCollections();
+    // Reload modal notes only if still open for same folder/session.
+    const stillOpen = activeCollection && String(activeCollection.id) === String(folderId) && seq === collectionLoadSeq;
+    if (stillOpen) {
+      await loadCollectionNotes(folderId, seq);
+      if (ok) {
+        // Keep focus inside the dialog: next remaining note control or Add Notes.
+        const nextRemove = els.collectionNotesList?.querySelector('[data-remove-from-folder]');
+        const target = nextRemove || els.collectionAddNotesBtn || els.collectionClose;
+        if (target && typeof target.focus === 'function') {
+          try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+        }
       }
     }
   }
@@ -2166,6 +2224,7 @@
       if (check && !check.disabled) {
         check.checked = !check.checked;
         setPickerError('');
+        updatePickerAddState();
       }
     });
     els.collectionPickerList?.addEventListener('change', (e) => {
@@ -2271,6 +2330,8 @@
 
   const SVG_BOOKMARK_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21 12 16l-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16Z"/></svg>';
   const SVG_FOLDER_ICON = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11Z"/></svg>';
+  const SVG_NOTE_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>';
+  const SVG_CHEVRON_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>';
   const SVG_X_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   const SVG_TRASH_ICON = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="m19 6-1.2 14a2 2 0 0 1-2 1.8H8.2a2 2 0 0 1-2-1.8L5 6"/></svg>';
 

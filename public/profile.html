@@ -344,7 +344,7 @@
                       </div>
                     </form>
 
-                    <ul class="bookmark-list" id="collectionsList">
+                    <ul class="collection-grid" id="collectionsList">
                       <li class="profile-card__empty">Loading collections…</li>
                     </ul>
                   </div>
@@ -731,9 +731,14 @@
     <div class="collection-modal__backdrop" id="collectionBackdrop"></div>
     <div class="collection-modal__panel" id="collectionModalPanel" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle" tabindex="-1">
       <div class="collection-modal__head">
-        <div>
-          <h3 class="collection-modal__title" id="collectionModalTitle">Collection</h3>
-          <p class="collection-modal__subtitle" id="collectionModalSubtitle">0 notes</p>
+        <div class="collection-modal__head-info">
+          <span class="collection-modal__icon-badge" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11Z"/></svg>
+          </span>
+          <div>
+            <h3 class="collection-modal__title" id="collectionModalTitle">Collection</h3>
+            <p class="collection-modal__subtitle" id="collectionModalSubtitle">0 notes</p>
+          </div>
         </div>
         <button class="collection-modal__close" type="button" id="collectionClose" aria-label="Close">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
@@ -772,6 +777,7 @@
             Choose from your published uploads to add to this collection.
           </p>
           <p class="field-error" id="collectionPickerError" role="alert" hidden></p>
+          <p class="collection-picker__status" id="collectionPickerStatus" role="status" hidden></p>
           <ul class="collection-picker-list" id="collectionPickerList">
             <li class="profile-card__empty">Loading your notes…</li>
           </ul>
