@@ -130,8 +130,40 @@
 
 
 
+        <!-- Profile load error — shown for network/5xx failures, with Retry. -->
+        <div id="profileError" class="profile-empty" hidden>
+          <div class="profile-empty__card">
+            <span class="profile-empty__icon" aria-hidden="true">
+              <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5h.01"/></svg>
+            </span>
+            <h1 class="profile-empty__title">Could not load this profile</h1>
+            <p class="profile-empty__text" id="profileErrorText">Please check your connection and try again.</p>
+            <button type="button" class="btn btn--primary" id="profileRetryBtn">Retry</button>
+          </div>
+        </div>
+
         <!-- Real profile shell — hidden until loadProfile finishes. -->
         <div id="profileShell" hidden>
+
+          <!-- Private profile state — visitors only. Owner keeps the normal profile. -->
+          <section class="profile-private" id="profilePrivate" hidden aria-label="Private profile">
+            <div class="profile-private__card">
+              <div class="profile-hero__avatar profile-private__avatar">
+                <span class="profile-hero__avatar-initials" id="privateAvatarInitials">?</span>
+                <img class="profile-hero__avatar-img" id="privateAvatarImg" alt="" hidden />
+              </div>
+              <h1 class="profile-private__name" id="privateName">Member</h1>
+              <span class="profile-badge" id="privateBadge">Member</span>
+              <p class="profile-private__handle" id="privateHandle">@…</p>
+              <div class="profile-private__lock">
+                <span class="profile-private__lock-icon" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.2"/></svg>
+                </span>
+                <h2>This profile is private</h2>
+                <p id="privateCardText">Only this user can see their bio, notes, stats, and activity.</p>
+              </div>
+            </div>
+          </section>
 
 <!-- Hero -->
           <section class="profile-hero">
@@ -180,10 +212,10 @@
                 </div>
 
                 <div class="profile-hero__stats">
-                  <div><strong id="statUploads">0</strong><span>Uploads</span></div>
-                  <div><strong id="statDownloads">0</strong><span>Downloads</span></div>
-                  <div><strong id="statLikes">0</strong><span>Likes</span></div>
-                  <div><strong id="statBookmarks">0</strong><span>Bookmarks</span></div>
+                  <div><strong id="statUploads">0</strong><span title="Published, non-archived notes" aria-label="Uploads: published, non-archived notes">Uploads</span></div>
+                  <div><strong id="statDownloads">0</strong><span title="Downloads of published, non-archived notes" aria-label="Downloads: total downloads of published, non-archived notes">Downloads</span></div>
+                  <div><strong id="statLikes">0</strong><span title="Likes received on published notes, questions, and live answers" aria-label="Likes received on published notes, questions, and live answers">Likes received</span></div>
+                  <div><strong id="statBookmarks">0</strong><span title="Bookmarks on published, non-archived notes" aria-label="Bookmarks on published, non-archived notes">Bookmarks</span></div>
                 </div>
               </div>
             </div>
@@ -192,7 +224,7 @@
           <!-- Tabs -->
           <nav class="profile-tabs" aria-label="Profile sections">
             <button class="profile-tab is-active" type="button" data-tab="overview">Overview</button>
-            <button class="profile-tab" type="button" data-tab="notes">My Notes</button>
+            <button class="profile-tab" type="button" data-tab="notes" id="notesTabBtn">Notes</button>
             <button class="profile-tab" type="button" data-tab="bookmarks" id="bookmarksTabBtn">Bookmarks</button>
             <button class="profile-tab" type="button" data-tab="activity">Activity</button>
             <button class="profile-tab" type="button" data-tab="settings" id="settingsTabBtn">Settings</button>
@@ -216,7 +248,7 @@
                       </span>
                       <span class="profile-details__value" id="overviewJoined">—</span>
                     </li>
-                    <li>
+                    <li id="overviewEmailRow" hidden>
                       <span class="profile-details__label">
                         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="m4.5 6.5 7.5 6 7.5-6"/></svg>
                         Email
@@ -227,15 +259,10 @@
                 </div>
 
                 <div class="profile-card">
-                  <h2 class="profile-card__title">Recent Activity</h2>
+                  <h2 class="profile-card__title">Recent Note Activity</h2>
                   <div id="overviewActivityList">
                     <p class="profile-card__empty">Loading activity…</p>
                   </div>
-                </div>
-
-                <div class="profile-card">
-                  <h2 class="profile-card__title">Achievements</h2>
-                  <p class="profile-card__empty">Badges and milestones will appear here as contributions grow.</p>
                 </div>
               </div>
             </div>
@@ -252,7 +279,7 @@
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                     <input type="search" placeholder="Search notes..." aria-label="Search notes" id="notesSearch" />
                   </label>
-                  <a class="btn btn--primary btn--sm" href="index.html#upload" id="newNoteBtn">+ New Note</a>
+                  <a class="btn btn--primary btn--sm" href="index.html#upload" id="newNoteBtn" hidden>+ New Note</a>
                 </div>
               </div>
 
@@ -262,10 +289,17 @@
                 </div>
                 <div class="notes-sidebar" id="notesSidebar"></div>
               </div>
+              <div class="notes-load-more">
+                <button class="btn btn--outline btn--sm" type="button" id="notesLoadMore" hidden>Load more notes</button>
+              </div>
             </div>
 
 
             <div class="profile-panel" data-panel="bookmarks" hidden>
+              <div id="bookmarksPanelError" class="settings-load-error" hidden>
+                <span id="bookmarksPanelErrorText">Could not load your bookmarks and collections.</span>
+                <button class="btn btn--outline btn--sm" type="button" id="bookmarksRetryBtn">Retry</button>
+              </div>
               <label class="search-field search-field--wide">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
                 <input type="search" id="bookmarksSearch" placeholder="Search bookmarks..." aria-label="Search bookmarks" />
@@ -276,11 +310,11 @@
                 <!-- Main column -->
                 <div class="bookmarks-main">
 
-                  <!-- Favorite Notes / Bookmarks — live from
+                  <!-- Bookmarked Notes — live from
                        GET /api/users/me/bookmarks (profile-page.js). -->
                   <div class="profile-card bookmark-card">
                     <div class="bookmarks-card-header">
-                      <h2 class="profile-card__title bookmark-card__title">Favorite Notes / Bookmarks</h2>
+                      <h2 class="profile-card__title bookmark-card__title">Bookmarked Notes</h2>
                       <button class="bookmarks-view-all" type="button" id="bookmarksViewAll" hidden>View All</button>
                     </div>
                     <ul class="bookmark-list" id="bookmarksList">
@@ -288,19 +322,22 @@
                     </ul>
                   </div>
 
-                  <!-- My Collection — live from GET /api/users/me/folders.
-                       "+ Add Collection" POSTs a new folder row. -->
+                  <!-- Collections — live from GET /api/users/me/folders.
+                       "+ New Collection" POSTs a new folder row. -->
                   <div class="profile-card bookmark-card">
                     <div class="bookmarks-card-header">
-                      <h2 class="profile-card__title bookmark-card__title">My Collection</h2>
+                      <h2 class="profile-card__title bookmark-card__title">Collections</h2>
                       <div class="bookmarks-card-actions">
-                        <button class="btn btn--primary btn--sm" type="button" id="addCollectionBtn">+ Add Collection</button>
+                        <button class="btn btn--primary btn--sm" type="button" id="addCollectionBtn">+ New Collection</button>
                         <button class="bookmarks-view-all" type="button" id="collectionsViewAll" hidden>View All</button>
                       </div>
                     </div>
 
-                    <form class="collection-create-form" id="collectionCreateForm" hidden>
-                      <input type="text" id="collectionNameInput" maxlength="60" placeholder="Collection name, e.g. Math Reviewers" aria-label="Collection name" />
+                    <form class="collection-create-form" id="collectionCreateForm" hidden novalidate>
+                      <div class="collection-create-form__field">
+                        <input type="text" id="collectionNameInput" maxlength="60" placeholder="Collection name, e.g. Math Reviewers" aria-label="Collection name" aria-describedby="collectionCreateError" />
+                        <p class="field-error" id="collectionCreateError" role="alert" hidden></p>
+                      </div>
                       <div class="collection-create-form__actions">
                         <button class="btn btn--primary btn--sm" type="submit" id="collectionCreateBtn">Create</button>
                         <button class="btn btn--outline btn--sm" type="button" id="collectionCancelBtn">Cancel</button>
@@ -377,20 +414,22 @@
                   <!-- PROFILE SETTINGS -->
                   <div class="profile-card" data-settings-panel="profile">
                     <h2 class="profile-card__title">Profile Settings</h2>
-                    <p class="settings-subtitle">Manage your personal information. Saved changes update your profile instantly.</p>
+                    <p class="settings-subtitle">Manage your personal information. Changes are saved when you press Save Changes.</p>
 
-                    <div id="settingsMessage" class="settings-message" hidden></div>
+                    <div id="settingsMessage" class="settings-message" role="status" hidden></div>
 
-                    <form class="settings-form" id="settingsForm" autocomplete="off">
+                    <form class="settings-form" id="settingsForm" autocomplete="off" novalidate>
                       <div class="settings-field">
                         <label for="settingsUsername">Username</label>
-                        <input type="text" id="settingsUsername" name="username" maxlength="20" />
+                        <input type="text" id="settingsUsername" name="username" maxlength="20" aria-describedby="settingsUsernameError" />
+                        <p class="field-error" id="settingsUsernameError" role="alert" hidden></p>
                       </div>
 
                       <div class="settings-field">
                         <label for="settingsBio">Bio</label>
-                        <textarea id="settingsBio" name="bio" rows="3" maxlength="500"></textarea>
+                        <textarea id="settingsBio" name="bio" rows="3" maxlength="500" aria-describedby="settingsBioError settingsBioCount"></textarea>
                         <span class="settings-field__hint" id="settingsBioCount">0 / 500</span>
+                        <p class="field-error" id="settingsBioError" role="alert" hidden></p>
                       </div>
 
                       <div class="settings-field">
@@ -408,6 +447,10 @@
                         <select id="settingsSchool" name="school_id">
                           <option value="">No school</option>
                         </select>
+                        <div id="settingsSchoolError" class="settings-load-error" hidden>
+                          <span>Could not load the school list.</span>
+                          <button class="btn btn--outline btn--sm" type="button" id="settingsSchoolRetry">Retry</button>
+                        </div>
                       </div>
 
                       <div class="settings-field">
@@ -423,6 +466,10 @@
                           <option value="College">College</option>
                         </select>
                       </div>
+
+                      <div class="settings-form__actions">
+                        <button class="btn btn--primary" type="submit" id="settingsSaveBtn">Save Changes</button>
+                      </div>
                     </form>
                   </div>
 
@@ -435,7 +482,12 @@
                       </div>
                     </div>
 
-                    <div id="privacyMessage" class="settings-message" hidden></div>
+                    <div id="privacyLoadError" class="settings-load-error" role="alert" hidden>
+                      <span>Could not load your privacy settings.</span>
+                      <button class="btn btn--outline btn--sm" type="button" data-retry-settings>Retry</button>
+                    </div>
+
+                    <div id="privacyMessage" class="settings-message" role="status" hidden></div>
 
                     <div class="settings-group">
                       <h3 class="settings-group__title">Profile visibility</h3>
@@ -462,8 +514,8 @@
                       </div>
                       <div class="settings-row">
                         <div class="settings-row__text">
-                          <strong>Show activity feed</strong>
-                          <span>Uploads, likes, and bookmarks appear on your profile.</span>
+                          <strong>Show activity</strong>
+                          <span>When off, visitors cannot see your questions, answers, or note activity. You still see your own activity.</span>
                         </div>
                         <label class="settings-toggle"><input type="checkbox" data-setting="show_activity"><span class="settings-toggle__track"></span></label>
                       </div>
@@ -488,14 +540,8 @@
                     </div>
 
                     <div class="settings-danger-zone">
-                      <h3 class="settings-group__title">Danger zone</h3>
-                      <div class="settings-row">
-                        <div class="settings-row__text">
-                          <strong>Delete account</strong>
-                          <span>Permanently remove your profile and all contributions.</span>
-                        </div>
-                        <button class="btn btn--outline btn--danger btn--sm" type="button" disabled title="Coming soon">Coming soon</button>
-                      </div>
+                      <h3 class="settings-group__title">Account deletion</h3>
+                      <p class="settings-unavailable">Account deletion is not available yet. Contact an admin if you need help with your account.</p>
                     </div>
                   </div>
 
@@ -504,59 +550,67 @@
                     <div class="settings-panel-head">
                       <div>
                         <h2 class="profile-card__title">Notifications</h2>
-                        <p class="settings-subtitle">Choose what updates you receive and where you want to get them.</p>
+                        <p class="settings-subtitle">Notification delivery is not available yet.</p>
                       </div>
+                      <span class="settings-preview-tag">Not active yet</span>
                     </div>
 
-                    <div id="notificationsMessage" class="settings-message" hidden></div>
+                    <div id="notificationsLoadError" class="settings-load-error" role="alert" hidden>
+                      <span>Could not load your notification preferences.</span>
+                      <button class="btn btn--outline btn--sm" type="button" data-retry-settings>Retry</button>
+                    </div>
+
+                    <div id="notificationsMessage" class="settings-message" role="status" hidden></div>
+
+                    <p class="settings-notice">These preferences are saved for future use, but no notifications, emails, or digests are sent yet. Followers are not available.</p>
 
                     <div class="settings-group">
-                      <h3 class="settings-group__title">In-app updates</h3>
+                      <h3 class="settings-group__title">Planned in-app updates</h3>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Someone answers my question</strong>
-                          <span>Instant notification when a new answer arrives on your question.</span>
+                          <span>Preference only — no answer alerts are sent yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_answers"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_answers" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>My answer is accepted</strong>
-                          <span>Let you know when the asker picks your answer as the solution.</span>
+                          <span>Preference only — no accepted-answer alerts are sent yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_accepted"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_accepted" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>New likes on my notes</strong>
-                          <span>Notify me when someone likes or bookmarks my uploads.</span>
+                          <span>Preference only — no like alerts are sent yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_likes"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_likes" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>New followers</strong>
-                          <span>Notify me when a new student starts following my profile.</span>
+                          <span>Not available — there is no follow feature yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_followers"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_followers" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                     </div>
 
                     <div class="settings-group">
-                      <h3 class="settings-group__title">Email &amp; digest</h3>
+                      <h3 class="settings-group__title">Planned email and digest</h3>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Email notifications</strong>
-                          <span>Send a copy of important updates to your email address.</span>
+                          <span>Preference only — no emails are sent yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_email"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_email" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Weekly activity digest</strong>
-                          <span>A weekly summary of new notes, questions, and community highlights.</span>
+                          <span>Preference only — no weekly digest is sent yet.</span>
                         </div>
-                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_digest"><span class="settings-toggle__track"></span></label>
+                        <label class="settings-toggle"><input type="checkbox" data-setting="notify_digest" disabled><span class="settings-toggle__track"></span></label>
                       </div>
                     </div>
                   </div>
@@ -566,42 +620,46 @@
                     <div class="settings-panel-head">
                       <div>
                         <h2 class="profile-card__title">Security</h2>
-                        <p class="settings-subtitle">Manage your password, sign-in methods, and account sessions.</p>
+                        <p class="settings-subtitle">Change your password and sign out of your sessions.</p>
                       </div>
                     </div>
 
-                    <div id="securityMessage" class="settings-message" hidden></div>
+                    <div id="securityMessage" class="settings-message" role="status" hidden></div>
 
                     <div class="settings-group">
-                      <h3 class="settings-group__title">Sign-in</h3>
+                      <h3 class="settings-group__title">Password</h3>
 
-                      <div class="settings-field">
-                        <label for="securityCurrentPw">Current password</label>
-                        <input type="password" id="securityCurrentPw" name="current_password" autocomplete="current-password" placeholder="Enter your current password" />
-                      </div>
-                      <div class="settings-field">
-                        <label for="securityNewPw">New password</label>
-                        <input type="password" id="securityNewPw" name="new_password" autocomplete="new-password" placeholder="At least 8 characters" />
-                      </div>
-                      <div class="settings-field">
-                        <label for="securityConfirmPw">Confirm new password</label>
-                        <input type="password" id="securityConfirmPw" name="confirm_password" autocomplete="new-password" placeholder="Repeat the new password" />
-                      </div>
-                      <button class="btn btn--primary btn--sm" type="button" id="securityUpdatePwBtn">Update Password</button>
+                      <form class="settings-form settings-form--security" id="securityPasswordForm" autocomplete="off">
+                        <div class="settings-field">
+                          <label for="securityCurrentPw">Current password</label>
+                          <input type="password" id="securityCurrentPw" name="current_password" autocomplete="current-password" placeholder="Enter your current password" />
+                        </div>
+                        <div class="settings-field">
+                          <label for="securityNewPw">New password</label>
+                          <input type="password" id="securityNewPw" name="new_password" autocomplete="new-password" placeholder="At least 8 characters" />
+                        </div>
+                        <div class="settings-field">
+                          <label for="securityConfirmPw">Confirm new password</label>
+                          <input type="password" id="securityConfirmPw" name="confirm_password" autocomplete="new-password" placeholder="Repeat the new password" />
+                        </div>
+                        <div class="settings-form__actions">
+                          <button class="btn btn--primary btn--sm" type="submit" id="securityUpdatePwBtn">Update Password</button>
+                        </div>
+                      </form>
 
-                      <div class="settings-row settings-row--action">
+                      <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Two-factor authentication</strong>
-                          <span>Add an extra layer of security when you sign in.</span>
+                          <span>Not available yet.</span>
                         </div>
-                        <button class="btn btn--outline btn--sm" type="button" disabled title="Coming soon">Coming soon</button>
+                        <span class="settings-unavailable">Not available</span>
                       </div>
-                      <div class="settings-row settings-row--action">
+                      <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Change email</strong>
-                          <span>Update the email address used to sign in.</span>
+                          <span>Email changes are not available yet.</span>
                         </div>
-                        <button class="btn btn--outline btn--sm" type="button" disabled title="Coming soon">Coming soon</button>
+                        <span class="settings-unavailable">Not available</span>
                       </div>
                     </div>
 
@@ -610,9 +668,9 @@
                       <div class="settings-row">
                         <div class="settings-row__text">
                           <strong>Active sessions</strong>
-                          <span>Devices currently signed in to your account.</span>
+                          <span>Session management is not available yet. Use Sign out of all sessions below to end every session.</span>
                         </div>
-                        <button class="btn btn--outline btn--sm" type="button" disabled title="Coming soon">Coming soon</button>
+                        <span class="settings-unavailable">Not available</span>
                       </div>
                       <div class="settings-row settings-row--action">
                         <div class="settings-row__text">
@@ -630,14 +688,12 @@
                   <div class="profile-card">
                     <h2 class="profile-card__title">Account Overview</h2>
                     <ul class="stat-list">
-                      <li><span>Member Since</span><span id="overviewJoinedSettings">—</span></li>
-                      <li><span>Account Type</span><span id="overviewRoleSettings">—</span></li>
+                      <li><span>Member since</span><span id="overviewJoinedSettings">—</span></li>
+                      <li><span>Account type</span><span id="overviewRoleSettings">—</span></li>
                     </ul>
-                  </div>
-
-                  <div class="settings-actions">
-                    <button class="btn btn--primary" type="button" id="settingsSaveBtn">Save Changes</button>
-                    <button class="btn btn--outline btn--danger" type="button" id="settingsLogoutBtn">Log Out</button>
+                    <div class="settings-account-actions">
+                      <button class="btn btn--outline btn--danger" type="button" id="settingsLogoutBtn">Log Out</button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -656,10 +712,8 @@
        confirmDialog(). -->
   <div class="confirm-modal" id="profileConfirmModal" hidden>
     <div class="confirm-modal__backdrop" id="profileConfirmBackdrop"></div>
-    <div class="confirm-modal__panel" role="dialog" aria-modal="true" aria-labelledby="profileConfirmTitle" aria-describedby="profileConfirmMessage">
-      <div class="confirm-modal__icon" aria-hidden="true">
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 19h16"/></svg>
-      </div>
+    <div class="confirm-modal__panel" id="profileConfirmPanel" role="dialog" aria-modal="true" aria-labelledby="profileConfirmTitle" aria-describedby="profileConfirmMessage" tabindex="-1">
+      <div class="confirm-modal__icon" id="profileConfirmIcon" aria-hidden="true"></div>
       <h3 class="confirm-modal__title" id="profileConfirmTitle">Are you sure?</h3>
       <p class="confirm-modal__message" id="profileConfirmMessage"></p>
       <div class="confirm-modal__actions">
@@ -675,7 +729,7 @@
        profile-page.js (collectionModal). -->
   <div class="collection-modal" id="collectionModal" hidden>
     <div class="collection-modal__backdrop" id="collectionBackdrop"></div>
-    <div class="collection-modal__panel" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle">
+    <div class="collection-modal__panel" id="collectionModalPanel" role="dialog" aria-modal="true" aria-labelledby="collectionModalTitle" tabindex="-1">
       <div class="collection-modal__head">
         <div>
           <h3 class="collection-modal__title" id="collectionModalTitle">Collection</h3>
@@ -694,11 +748,12 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2v11Z"/></svg>
               Notes in this collection
             </h4>
-            <button class="btn btn--outline btn--sm" type="button" id="collectionAddNotesBtn">
+            <button class="btn btn--outline btn--sm" type="button" id="collectionAddNotesBtn" aria-expanded="false" aria-controls="collectionAddPicker">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
               Add Notes
             </button>
           </div>
+          <p class="field-error" id="collectionNotesError" role="alert" hidden></p>
           <ul class="collection-notes-list" id="collectionNotesList">
             <li class="profile-card__empty">Loading notes…</li>
           </ul>
@@ -713,9 +768,10 @@
             </h4>
           </div>
           <p class="collection-add-picker__hint">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M12 12v4"/></svg>
-            Pick from your uploaded notes. Selected items are added to this collection.
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg>
+            Choose from your published uploads to add to this collection.
           </p>
+          <p class="field-error" id="collectionPickerError" role="alert" hidden></p>
           <ul class="collection-picker-list" id="collectionPickerList">
             <li class="profile-card__empty">Loading your notes…</li>
           </ul>
@@ -756,17 +812,17 @@
 
       <form class="contrib-form" id="uploadForm" novalidate>
         <div class="contrib-form__grid">
-          <label class="auth-field" style="grid-column: 1 / -1;">
+          <label class="auth-field contrib-form__full">
             <span class="auth-field__label">Title</span>
             <input type="text" name="title" placeholder="e.g. General Mathematics Reviewer" required />
           </label>
 
-          <label class="auth-field" style="grid-column: 1 / -1;">
+          <label class="auth-field contrib-form__full">
             <span class="auth-field__label">Caption</span>
             <textarea name="caption" rows="2" placeholder="A short description of what these notes cover" required></textarea>
           </label>
 
-          <div class="auth-field" style="grid-column: 1 / -1;">
+          <div class="auth-field contrib-form__full">
             <span class="auth-field__label">Grade level</span>
             <select id="uploadGradeLevel" name="grade_level" required>
               <option value="" disabled selected>Select grade level</option>
@@ -780,14 +836,14 @@
             </select>
           </div>
 
-          <div class="auth-field" id="uploadSubjectField" style="grid-column: 1 / -1;">
+          <div class="auth-field contrib-form__full" id="uploadSubjectField">
             <span class="auth-field__label">Subject / Course</span>
             <select id="uploadSubjectSelect" name="subject_id" disabled>
               <option value="" disabled selected>Select grade level first</option>
             </select>
           </div>
 
-          <div id="uploadCollegeFields" style="grid-column: 1 / -1; display: none;">
+          <div id="uploadCollegeFields" class="contrib-form__college">
             <div class="auth-field">
               <span class="auth-field__label">Department</span>
               <select id="uploadCollegeCategorySelect">
@@ -800,7 +856,7 @@
                 <option value="" disabled selected>Select a program</option>
               </select>
             </div>
-            <div class="auth-field" style="grid-column: 1 / -1;">
+            <div class="auth-field contrib-form__full">
               <span class="auth-field__label">Major</span>
               <select id="uploadCollegeMajorSelect" disabled>
                 <option value="" disabled selected>Select a major (optional)</option>
@@ -808,7 +864,7 @@
             </div>
           </div>
 
-          <div class="auth-field" style="grid-column: 1 / -1;">
+          <div class="auth-field contrib-form__full">
             <span class="auth-field__label">School</span>
             <select id="uploadSchoolSelect" name="school_id">
               <option value="" selected>No specific school</option>
@@ -816,8 +872,8 @@
             <span class="auth-field__hint">Optional — leave as "No specific school" if not tied to one.</span>
           </div>
 
-          <label class="auth-field auth-field--file" for="noteFileInput" style="grid-column: 1 / -1;">
-            <span class="auth-field__label">Document file <span class="auth-field__hint" style="display:inline; margin-top:0;">(you can select multiple images)</span></span>
+          <label class="auth-field auth-field--file contrib-form__full" for="noteFileInput">
+            <span class="auth-field__label">Document file <span class="auth-field__hint auth-field__hint--inline">(you can select multiple images)</span></span>
             <div class="file-drop" id="noteFileDrop">
               <input type="file" id="noteFileInput" name="note_file" accept=".pdf,.doc,.docx,.ppt,.pptx,image/*" multiple />
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 19h16"/></svg>

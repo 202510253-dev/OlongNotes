@@ -658,7 +658,13 @@ const viewerPage = document.getElementById('viewerPage');
       if (statDownloads) statDownloads.textContent = formatCount(doc.downloads);
     } catch (e) {
       console.error('[OlongNotes] Download failed.', e);
-      showBanner(e.message || 'Download failed.', 'report', '');
+      const status = e && e.status;
+      const message = status === 403
+        ? 'Downloads are disabled for this note.'
+        : status === 404
+          ? 'This note is not available for download.'
+          : (e && e.message) || 'Download failed.';
+      showBanner(message, 'report', '');
     }
   }
 

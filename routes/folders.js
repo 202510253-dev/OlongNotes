@@ -152,7 +152,7 @@ router.get('/:id', auth, async (req, res) => {
     // frontend's mental model.
     const notes = (items || [])
       .map((item) => ({ ...(item.notes || {}), added_at: item.created_at }))
-      .filter((n) => !n.archived_at)
+      .filter((n) => n.id != null && !n.archived_at && n.status === 'published')
 
     return res.status(200).json({
       folder: {

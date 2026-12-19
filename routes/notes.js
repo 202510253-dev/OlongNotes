@@ -49,7 +49,7 @@ function parseStoragePath(url) {
 // emit the new count AFTER the INSERT/DELETE — see that function for
 // why we read it multiple times.
 async function readCount(table, noteId) {
-  const { count } = await supabase
+  const { count } = await supabaseAdmin
     .from(table)
     .select('*', { count: 'exact', head: true })
     .eq('note_id', noteId)
@@ -60,7 +60,7 @@ async function readCount(table, noteId) {
 // bookmarks_count). Used as a last-resort fallback when the direct
 // count read is suspicious (e.g. 0 after an INSERT).
 async function readDenorm(noteId, column) {
-  const { data: row } = await supabase
+  const { data: row } = await supabaseAdmin
     .from('notes')
     .select(column)
     .eq('id', noteId)
@@ -75,7 +75,10 @@ async function toggleInteraction(req, res, { table, idField, denormColumn }) {
   const userId = req.user.id
 
   try {
-    const { data: noteCheck } = await supabase
+    // Backend writes use the service-role client (the anon client has no
+    // user JWT, so RLS rejects bookmark/like inserts and deletes). Every
+    // query is scoped by note_id and/or user_id.
+    const { data: noteCheck } = await supabaseAdmin
       .from('notes')
       .select('id')
       .eq('id', noteId)
@@ -85,7 +88,7 @@ async function toggleInteraction(req, res, { table, idField, denormColumn }) {
     if (!noteCheck) {
       return res.status(404).json({ message: 'Note not found.' })
     }
-    const { data: existing } = await supabase
+    const { data: existing } = await supabaseAdmin
       .from(table)
       .select('id')
       .eq('note_id', noteId)
@@ -93,7 +96,7 @@ async function toggleInteraction(req, res, { table, idField, denormColumn }) {
       .maybeSingle()
 
     if (existing) {
-      const { error: deleteError } = await supabase
+      const { error: deleteError } = await supabaseAdmin
         .from(table)
         .delete()
         .eq('note_id', noteId)
@@ -104,7 +107,7 @@ async function toggleInteraction(req, res, { table, idField, denormColumn }) {
         return res.status(500).json({ message: `Could not remove ${table.slice(0, -1)}.` })
       }
     } else {
-      const { error: insertError } = await supabase
+      const { error: insertError } = await supabaseAdmin
         .from(table)
         .insert({ note_id: noteId, user_id: userId, created_at: new Date().toISOString() })
 
@@ -663,23 +666,61 @@ router.post('/:id/bookmark', auth, async (req, res) => {
 })
 
 // GET /api/notes/:id/download - public, increments download_count
+// Respects the owner's privacy settings: private profiles are treated as
+// not found for non-owners/non-admins; allow_downloads=false returns 403
+// for non-owners/non-admins. No file URL and no count increment happen
+// until access succeeds.
 router.get('/:id/download', async (req, res) => {
     const noteId = parseInt(req.params.id)
+    if (!noteId || Number.isNaN(noteId) || noteId <= 0) {
+        return res.status(404).json({ message: 'Note not found.' })
+    }
 
     try {
-        const { data: note, error } = await supabase
+        const { data: note, error } = await supabaseAdmin
             .from('notes')
-            .select('id, file_url, download_count, status')
+            .select('id, file_url, download_count, status, user_id')
             .eq('id', noteId)
             .eq('status', STATUS.PUBLISHED)
             .is('archived_at', null)
-            .single()
+            .maybeSingle()
 
         if (error || !note) {
             return res.status(404).json({ message: 'Note not found.' })
         }
 
-        // Increment download count — atomic, no race condition
+        const viewer = await optionalViewer(req)
+        const privileged = Boolean(
+          viewer && (viewer.id === note.user_id || viewer.role === 'admin')
+        )
+
+        let ownerSettings = { allow_downloads: true, is_private: false }
+        if (note.user_id) {
+            const { data: settingsRow, error: settingsError } = await supabaseAdmin
+                .from('users')
+                .select('allow_downloads, is_private')
+                .eq('id', note.user_id)
+                .maybeSingle()
+            if (settingsError) {
+                if (settingsError.code !== '42703' && !/does not exist/i.test(settingsError.message || '')) {
+                    console.error('[notes] download settings lookup error:', settingsError)
+                }
+            } else if (settingsRow) {
+                ownerSettings = {
+                    allow_downloads: settingsRow.allow_downloads !== false,
+                    is_private: settingsRow.is_private === true,
+                }
+            }
+        }
+
+        if (ownerSettings.is_private && !privileged) {
+            return res.status(404).json({ message: 'Note not found.' })
+        }
+        if (!ownerSettings.allow_downloads && !privileged) {
+            return res.status(403).json({ message: 'Downloads are disabled for this note.' })
+        }
+
+        // Increment download count only after access succeeds.
         await supabase.rpc('increment_download_count', { note_id: noteId })
 
         return res.status(200).json({ file_url: note.file_url })

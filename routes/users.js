@@ -131,6 +131,66 @@ const PAGE_LIMIT_MAX = 100
 
 const NOTE_STATUS_PUBLISHED = 'published'
 
+function isOwnerOrAdmin(viewer, userId) {
+  return Boolean(viewer && (viewer.id === userId || viewer.role === 'admin'))
+}
+
+function clampLimit(raw, fallback = PAGE_LIMIT_DEFAULT) {
+  const n = parseInt(raw)
+  if (Number.isNaN(n) || n <= 0) return fallback
+  return Math.min(n, PAGE_LIMIT_MAX)
+}
+
+function clampOffset(raw) {
+  const n = parseInt(raw)
+  if (Number.isNaN(n) || n < 0) return 0
+  return n
+}
+
+function paginationMeta(total, limit, offset) {
+  const safeTotal = typeof total === 'number' ? total : 0
+  return {
+    total: safeTotal,
+    limit,
+    offset,
+    has_more: offset + limit < safeTotal,
+  }
+}
+
+// Profiles never send notification preferences to visitors. Only the
+// visibility flags the profile UI needs are exposed.
+function publicSettings(settings) {
+  const s = settings || DEFAULT_USER_SETTINGS
+  return {
+    is_private: !!s.is_private,
+    show_email: !!s.show_email,
+    show_school_grade: !!s.show_school_grade,
+    show_activity: !!s.show_activity,
+    allow_downloads: !!s.allow_downloads,
+  }
+}
+
+// Builds the exact same profile shape for GET /:id, PATCH /:id, and image
+// upload responses. The owner and admins get real school/grade values and
+// the full settings object; visitors get redacted values and only the
+// visibility flags.
+function shapeProfile(row, schoolRow, settings, viewer, userId) {
+  const profile = pickProfile(row, schoolRow)
+  if (!profile) return null
+  profile.joined_label = joinedLabel(row.created_at)
+  const privileged = isOwnerOrAdmin(viewer, userId)
+  const s = settings || DEFAULT_USER_SETTINGS
+  if (s.show_email) profile.email = row.email || null
+  if (!s.show_school_grade && !privileged) {
+    profile.school_id = null
+    profile.school_name = null
+    profile.strand = null
+    profile.grade_level = null
+  }
+  profile.settings = privileged ? { ...s } : publicSettings(s)
+  return profile
+}
+
 // ---------- Helpers ----------
 
 // Maps a raw `users` row (+ optional joined schools row) into the
@@ -274,8 +334,9 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
   const filePath = `${folder}/${req.user.id}/${fileName}`
 
   try {
-    // 1. Upload to Supabase Storage (existing bucket, separate prefix).
-    const { error: storageError } = await supabase.storage
+    // 1. Upload to Supabase Storage with the service-role client. The
+    // backend anon client has no user JWT, so storage RLS rejects it.
+    const { error: storageError } = await supabaseAdmin.storage
       .from('olongnotes')
       .upload(filePath, file.buffer, {
         contentType: file.mimetype,
@@ -286,7 +347,7 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
       return res.status(500).json({ message: 'Image upload failed. Please try again.' })
     }
 
-    const { data: urlData } = supabase.storage
+    const { data: urlData } = supabaseAdmin.storage
       .from('olongnotes')
       .getPublicUrl(filePath)
     const publicUrl = urlData.publicUrl
@@ -294,7 +355,7 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
     // 2. Read the current column value so we can clean up the old file
     //    AFTER the DB write succeeds (never delete before the new URL is
     //    persisted — if the DB write fails we keep the old file intact).
-    const { data: existing, error: existingError } = await supabase
+    const { data: existing, error: existingError } = await supabaseAdmin
       .from('users')
       .select(column)
       .eq('id', req.user.id)
@@ -305,8 +366,9 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
     }
     const previousUrl = existing ? existing[column] : null
 
-    // 3. Persist the new URL to the user's row.
-    const { data: updated, error: updateError } = await supabase
+    // 3. Persist the new URL to the user's row (service role, scoped to
+    //    the authenticated user's own id).
+    const { data: updated, error: updateError } = await supabaseAdmin
       .from('users')
       .update({ [column]: publicUrl })
       .eq('id', req.user.id)
@@ -329,15 +391,15 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
     // 5. Shape the response exactly like GET /api/users/:id.
     let schoolRow = null
     if (updated.school_id) {
-      const { data: sch, error: schError } = await supabase
+      const { data: sch, error: schError } = await supabaseAdmin
         .from('schools')
         .select('id, school_name')
         .eq('id', updated.school_id)
         .maybeSingle()
       if (!schError) schoolRow = sch
     }
-    const profile = pickProfile(updated, schoolRow)
-    profile.joined_label = joinedLabel(updated.created_at)
+    const { settings } = await fetchUserSettings(updated.id)
+    const profile = shapeProfile(updated, schoolRow, settings, req.user, updated.id)
 
     return res.status(200).json({ user: profile })
   } catch (err) {
@@ -497,11 +559,11 @@ router.get('/:id', async (req, res) => {
   }
 
   try {
-    const { data: user, error } = await supabase
-      .from('users')
-      .select(PROFILE_SELECT)
-      .eq('id', userId)
-      .maybeSingle()
+    const [{ data: user, error }, settingsResult, viewer] = await Promise.all([
+      supabaseAdmin.from('users').select(PROFILE_SELECT).eq('id', userId).maybeSingle(),
+      fetchUserSettings(userId),
+      getViewer(req),
+    ])
 
     if (error) {
       console.error('[users] GET /:id error:', error)
@@ -511,12 +573,32 @@ router.get('/:id', async (req, res) => {
       return res.status(404).json({ message: 'User not found.' })
     }
 
+    const settings = settingsResult.settings
+    const joined = joinedLabel(user.created_at)
+
+    // Private profile: other users get only the public basics (name,
+    // avatar, joined date) and the is_private flag, so the page can
+    // show a private state. Bio, location, school, grade, email and
+    // the settings object stay hidden. Owner and admins see it all.
+    if (!settingsResult.error && isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({
+        user: {
+          id: user.id,
+          username: user.user_name || null,
+          role: user.role || 'user',
+          avatar_url: user.avatar_url || null,
+          joined_label: joined,
+          is_private: true,
+        },
+      })
+    }
+
     // One separate lookup for the school name. PostgREST embeds are
     // reliable but keep this isolated so a missing schools row doesn't
     // fail the whole request.
     let schoolRow = null
     if (user.school_id) {
-      const { data: sch, error: schError } = await supabase
+      const { data: sch, error: schError } = await supabaseAdmin
         .from('schools')
         .select('id, school_name')
         .eq('id', user.school_id)
@@ -524,46 +606,7 @@ router.get('/:id', async (req, res) => {
       if (!schError) schoolRow = sch
     }
 
-    const profile = pickProfile(user, schoolRow)
-    profile.joined_label = joinedLabel(user.created_at)
-
-    // Privacy settings live on the user's row (one-time migration).
-    // Missing columns → defaults (show everything), so a pre-migration
-    // database behaves exactly as before. Exposed as user.settings and
-    // enforced here for the fields the profile page renders:
-    //   - show_email:        email is returned ONLY when the toggle is on
-    //                        (never part of the public profile otherwise).
-    //   - show_school_grade: school / strand / grade are blanked when off.
-    const { settings, error: settingsError } = await fetchUserSettings(userId)
-    if (!settingsError) {
-      // Private profile: other users get only the public basics (name,
-      // avatar, joined date) and the is_private flag, so the page can
-      // show a private state. Bio, location, school, grade, email and
-      // the settings object stay hidden. Owner and admins see it all.
-      const viewer = settings.is_private ? await getViewer(req) : null
-      if (isHiddenFrom(viewer, userId, settings)) {
-        return res.status(200).json({
-          user: {
-            id: profile.id,
-            username: profile.username,
-            role: profile.role,
-            avatar_url: profile.avatar_url,
-            joined_label: profile.joined_label,
-            is_private: true,
-          },
-        })
-      }
-
-      if (settings.show_email) profile.email = user.email || null
-      if (!settings.show_school_grade) {
-        profile.school_id = null
-        profile.school_name = null
-        profile.strand = null
-        profile.grade_level = null
-      }
-      profile.settings = settings
-    }
-
+    const profile = shapeProfile(user, schoolRow, settings, viewer, userId)
     return res.status(200).json({ user: profile })
   } catch (err) {
     console.error('[users] GET /:id exception:', err)
@@ -586,26 +629,25 @@ router.get('/:id/notes', async (req, res) => {
     return res.status(400).json({ message: 'Invalid user id.' })
   }
 
-  const pageLimit = Math.min(
-    parseInt(req.query.limit) || PAGE_LIMIT_DEFAULT,
-    PAGE_LIMIT_MAX
-  )
-  const pageOffset = parseInt(req.query.offset) || 0
+  const pageLimit = clampLimit(req.query.limit)
+  const pageOffset = clampOffset(req.query.offset)
 
   try {
-    // Private profile: other users see no notes. Same reply shape as an
-    // empty list, so the page keeps working.
-    const [{ settings }, viewer] = await Promise.all([
+    const [{ settings, error: settingsError }, viewer] = await Promise.all([
       fetchUserSettings(userId),
       getViewer(req),
     ])
-    if (isHiddenFrom(viewer, userId, settings)) {
-      return res.status(200).json({ notes: [] })
+    if (!settingsError && isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({
+        notes: [],
+        pagination: paginationMeta(0, pageLimit, pageOffset),
+        hidden_by_privacy: true,
+      })
     }
 
-    const { data: rows, error } = await supabase
+    const { data: rows, error, count } = await supabaseAdmin
       .from('notes')
-      .select(NOTE_SELECT)
+      .select(NOTE_SELECT, { count: 'exact' })
       .eq('user_id', userId)
       .eq('status', NOTE_STATUS_PUBLISHED)
       .is('archived_at', null)
@@ -617,7 +659,17 @@ router.get('/:id/notes', async (req, res) => {
       return res.status(500).json({ message: 'Could not fetch notes.' })
     }
 
-    return res.status(200).json({ notes: rows || [] })
+    const privileged = isOwnerOrAdmin(viewer, userId)
+    let notes = rows || []
+    if (!settings.show_school_grade && !privileged) {
+      notes = notes.map((n) => ({ ...n, grade_level: null, schools: null }))
+    }
+    const total = typeof count === 'number' ? count : notes.length
+    return res.status(200).json({
+      notes,
+      pagination: paginationMeta(total, pageLimit, pageOffset),
+      hidden_by_privacy: false,
+    })
   } catch (err) {
     console.error('[users] GET /:id/notes exception:', err)
     return res.status(500).json({ message: 'Server error.' })
@@ -633,25 +685,29 @@ router.get('/:id/questions', async (req, res) => {
     return res.status(400).json({ message: 'Invalid user id.' })
   }
 
-  const pageLimit = Math.min(
-    parseInt(req.query.limit) || PAGE_LIMIT_DEFAULT,
-    PAGE_LIMIT_MAX
-  )
-  const pageOffset = parseInt(req.query.offset) || 0
+  const pageLimit = clampLimit(req.query.limit)
+  const pageOffset = clampOffset(req.query.offset)
 
   try {
-    // Private profile: other users see no questions.
-    const [{ settings }, viewer] = await Promise.all([
+    const [{ settings, error: settingsError }, viewer] = await Promise.all([
       fetchUserSettings(userId),
       getViewer(req),
     ])
-    if (isHiddenFrom(viewer, userId, settings)) {
-      return res.status(200).json({ questions: [] })
+    const privileged = isOwnerOrAdmin(viewer, userId)
+    const hiddenByPrivacy =
+      (!settingsError && isHiddenFrom(viewer, userId, settings)) ||
+      (!settingsError && !settings.show_activity && !privileged)
+    if (hiddenByPrivacy) {
+      return res.status(200).json({
+        questions: [],
+        pagination: paginationMeta(0, pageLimit, pageOffset),
+        hidden_by_privacy: true,
+      })
     }
 
-    const { data: rows, error } = await supabase
+    const { data: rows, error, count } = await supabaseAdmin
       .from('questions')
-      .select(QUESTION_SELECT)
+      .select(QUESTION_SELECT, { count: 'exact' })
       .eq('user_id', userId)
       .is('archived_at', null)
       .order('created_at', { ascending: false })
@@ -664,10 +720,10 @@ router.get('/:id/questions', async (req, res) => {
 
     const ids = (rows || []).map((r) => r.id)
     if (ids.length) {
-      const { data: ansRows } = await supabase.from('answers').select('question_id').is('archived_at', null).in('question_id', ids)
+      const { data: ansRows } = await supabaseAdmin.from('answers').select('question_id').is('archived_at', null).in('question_id', ids)
       const counts = {}
       for (const r of ansRows || []) counts[r.question_id] = (counts[r.question_id] || 0) + 1
-      const { data: acceptedRows } = await supabase.from('answers').select('question_id').eq('is_accepted', true).is('archived_at', null).in('question_id', ids)
+      const { data: acceptedRows } = await supabaseAdmin.from('answers').select('question_id').eq('is_accepted', true).is('archived_at', null).in('question_id', ids)
       const accepted = new Set((acceptedRows || []).map((r) => r.question_id))
       for (const r of rows || []) {
         r.answers_count = counts[r.id] || 0
@@ -675,7 +731,13 @@ router.get('/:id/questions', async (req, res) => {
       }
     }
 
-    return res.status(200).json({ questions: rows || [] })
+    const total = typeof count === 'number' ? count : (rows || []).length
+    return res.status(200).json({
+      questions: rows || [],
+      pagination: paginationMeta(total, pageLimit, pageOffset),
+      hidden_by_privacy: false,
+      show_activity: settings.show_activity,
+    })
   } catch (err) {
     console.error('[users] GET /:id/questions exception:', err)
     return res.status(500).json({ message: 'Server error.' })
@@ -692,24 +754,29 @@ router.get('/:id/answers', async (req, res) => {
     return res.status(400).json({ message: 'Invalid user id.' })
   }
 
-  const pageLimit = Math.min(
-    parseInt(req.query.limit) || PAGE_LIMIT_DEFAULT,
-    PAGE_LIMIT_MAX
-  )
-  const pageOffset = parseInt(req.query.offset) || 0
+  const pageLimit = clampLimit(req.query.limit)
+  const pageOffset = clampOffset(req.query.offset)
 
   try {
-    const [{ settings }, viewer] = await Promise.all([
+    const [{ settings, error: settingsError }, viewer] = await Promise.all([
       fetchUserSettings(userId),
       getViewer(req),
     ])
-    if (isHiddenFrom(viewer, userId, settings)) {
-      return res.status(200).json({ answers: [] })
+    const privileged = isOwnerOrAdmin(viewer, userId)
+    const hiddenByPrivacy =
+      (!settingsError && isHiddenFrom(viewer, userId, settings)) ||
+      (!settingsError && !settings.show_activity && !privileged)
+    if (hiddenByPrivacy) {
+      return res.status(200).json({
+        answers: [],
+        pagination: paginationMeta(0, pageLimit, pageOffset),
+        hidden_by_privacy: true,
+      })
     }
 
-    const { data: rows, error } = await supabase
+    const { data: rows, error, count } = await supabaseAdmin
       .from('answers')
-      .select(ANSWER_SELECT)
+      .select(ANSWER_SELECT, { count: 'exact' })
       .eq('user_id', userId)
       .is('archived_at', null)
       .is('questions.archived_at', null)
@@ -729,7 +796,13 @@ router.get('/:id/answers', async (req, res) => {
           : r.content,
     }))
 
-    return res.status(200).json({ answers: truncated })
+    const total = typeof count === 'number' ? count : truncated.length
+    return res.status(200).json({
+      answers: truncated,
+      pagination: paginationMeta(total, pageLimit, pageOffset),
+      hidden_by_privacy: false,
+      show_activity: settings.show_activity,
+    })
   } catch (err) {
     console.error('[users] GET /:id/answers exception:', err)
     return res.status(500).json({ message: 'Could not fetch answers.' })
@@ -769,18 +842,47 @@ router.get('/:id/stats', async (req, res) => {
     return res.status(400).json({ message: 'Invalid user id.' })
   }
 
+  const zeroStats = {
+    uploads: 0, downloads: 0, likes_given: 0, likes_received: 0,
+    bookmarks: 0, answers: 0, questions: 0, accepted_answers: 0, answers_upvotes: 0,
+  }
+
   try {
     // Private profile: other users get zeroed counters in the same shape.
     // Owner and admins still see the real numbers.
-    const [{ settings }, viewer] = await Promise.all([
+    const [{ settings, error: settingsError }, viewer] = await Promise.all([
       fetchUserSettings(userId),
       getViewer(req),
     ])
-    if (isHiddenFrom(viewer, userId, settings)) {
-      return res.status(200).json({
-        stats: { uploads: 0, downloads: 0, likes_given: 0, likes_received: 0, bookmarks: 0, answers: 0, questions: 0 },
-      })
+    if (!settingsError && isHiddenFrom(viewer, userId, settings)) {
+      return res.status(200).json({ stats: zeroStats })
     }
+
+    const publishedNotesFilter = (q) => q.eq('status', NOTE_STATUS_PUBLISHED)
+    const answerCount = (extra) => {
+      let q = supabaseAdmin
+        .from('answers')
+        .select('id, questions!inner(id)', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .is('archived_at', null)
+        .is('questions.archived_at', null)
+      if (extra) q = extra(q)
+      return q.then(({ count, error }) => {
+        if (error) { console.error('[users] answers count error:', error); return 0 }
+        return typeof count === 'number' ? count : 0
+      }).catch(() => 0)
+    }
+    const safeBookmarkCount = () => supabaseAdmin
+      .from('bookmarks')
+      .select('id, notes!inner(id)', { count: 'exact', head: true })
+      .eq('user_id', userId)
+      .eq('notes.status', NOTE_STATUS_PUBLISHED)
+      .is('notes.archived_at', null)
+      .then(({ count, error }) => {
+        if (error) { console.error('[users] bookmarks count error:', error); return 0 }
+        return typeof count === 'number' ? count : 0
+      })
+      .catch(() => 0)
 
     const [
       uploads,
@@ -790,23 +892,26 @@ router.get('/:id/stats', async (req, res) => {
       likesAnswers,
       bookmarks,
       answers,
+      acceptedAnswers,
       questions,
       receivedNoteLikes,
       receivedQuestionLikes,
       receivedAnswerLikes,
     ] = await Promise.all([
       countPublishedNotes(userId),
-      safeSum('notes', 'download_count', 'user_id', userId),
+      safeSum('notes', 'download_count', 'user_id', userId, publishedNotesFilter),
       safeCount('likes', 'user_id', userId),
       safeCount('question_likes', 'user_id', userId),
       safeCount('answer_likes', 'user_id', userId),
-      supabaseAdmin.from('bookmarks').select('id, notes!inner(id)', { count: 'exact', head: true }).eq('user_id', userId).is('notes.archived_at', null).then(({ count, error }) => { if (error) { console.error('[users] bookmarks count error:', error); return 0 } return typeof count === 'number' ? count : 0 }),
-      supabaseAdmin.from('answers').select('id, questions!inner(id)', { count: 'exact', head: true }).eq('user_id', userId).is('archived_at', null).is('questions.archived_at', null).then(({ count, error }) => { if (error) { console.error('[users] answers count error:', error); return 0 } return typeof count === 'number' ? count : 0 }),
+      safeBookmarkCount(),
+      answerCount(),
+      answerCount((q) => q.eq('is_accepted', true)),
       safeCount('questions', 'user_id', userId, (q) => q.is('archived_at', null)),
       // Received-likes aggregation — same denormalized-column sum
-      // pattern as downloads, so likes_received never double-counts
-      // (each contribution contributes its own likes_count once).
-      safeSum('notes', 'likes_count', 'user_id', userId),
+      // pattern as downloads, so likes_received never double-counts.
+      // Notes count only published, non-archived rows; questions and
+      // answers count only non-archived rows (and answers on live questions).
+      safeSum('notes', 'likes_count', 'user_id', userId, publishedNotesFilter),
       safeSum('questions', 'likes_count', 'user_id', userId),
       safeSum('answers', 'likes_count', 'user_id', userId, (q) => q.is('questions.archived_at', null), 'likes_count, questions!inner(archived_at)'),
     ])
@@ -820,13 +925,13 @@ router.get('/:id/stats', async (req, res) => {
         bookmarks,
         answers,
         questions,
+        accepted_answers: acceptedAnswers,
+        answers_upvotes: receivedAnswerLikes,
       },
     })
   } catch (err) {
     console.error('[users] GET /:id/stats exception:', err)
-    return res.status(200).json({
-      stats: { uploads: 0, downloads: 0, likes_given: 0, likes_received: 0, bookmarks: 0, answers: 0, questions: 0 },
-    })
+    return res.status(200).json({ stats: zeroStats })
   }
 })
 
@@ -849,64 +954,56 @@ router.get('/:id/stats', async (req, res) => {
 //
 // Row shape mirrors /api/activities:
 //   { id, type, note_id, title, subject_name, school_name, created_at }
+// show_activity=false hides ALL profile activity from non-owners and
+// non-admins: note activity here plus the questions and answers lists.
+// Owner and admins always see their own data. Hidden replies return empty
+// lists plus hidden_by_privacy: true so the UI can explain why.
 router.get('/:id/activities', async (req, res) => {
   const userId = parseIdParam(req.params.id)
   if (!userId) {
     return res.status(400).json({ message: 'Invalid user id.' })
   }
 
-  const pageLimit = Math.min(
-    parseInt(req.query.limit) || PAGE_LIMIT_DEFAULT,
-    PAGE_LIMIT_MAX
-  )
-  const pageOffset = parseInt(req.query.offset) || 0
+  const pageLimit = clampLimit(req.query.limit)
+  const pageOffset = clampOffset(req.query.offset)
 
-  // Private profile: other users get an empty feed in the same shape.
-  // Owner and admins still see it. This runs before the "Show activity
-  // feed" toggle below.
   const [{ settings, error: settingsError }, viewer] = await Promise.all([
     fetchUserSettings(userId),
     getViewer(req),
   ])
-  if (isHiddenFrom(viewer, userId, settings)) {
+  const privileged = isOwnerOrAdmin(viewer, userId)
+  const hiddenByPrivacy =
+    (!settingsError && isHiddenFrom(viewer, userId, settings)) ||
+    (!settingsError && !settings.show_activity && !privileged)
+  if (hiddenByPrivacy) {
     return res.status(200).json({
       activities: [],
-      pagination: { total: 0, limit: pageLimit, offset: pageOffset, has_more: false },
-    })
-  }
-
-  // Honor the "Show activity feed" privacy toggle. Missing columns
-  // (pre-migration) default to showing activity.
-  if (!settingsError && !settings.show_activity) {
-    return res.status(200).json({
-      activities: [],
-      pagination: { total: 0, limit: pageLimit, offset: pageOffset, has_more: false },
+      pagination: paginationMeta(0, pageLimit, pageOffset),
+      hidden_by_privacy: true,
     })
   }
 
   try {
-    // Uses the service-role client — activity_log's RLS policy would
-    // block the anon client (see routes/activities.js:27-37 for the long
-    // version of the same note). Public profiles are intentionally
-    // readable by anyone.
-    const { data: logRows, error: logError } = await supabaseAdmin
+    // Page in the database with an exact count; hydrate metadata only for
+    // the page's note ids (activity_log has no declared FK to notes).
+    const { data: logRows, error: logError, count } = await supabaseAdmin
       .from('activity_log')
-      .select('id, activity_type, target_id, created_at')
+      .select('id, activity_type, target_id, created_at', { count: 'exact' })
       .eq('user_id', userId)
       .eq('target_type', 'note')
       .order('created_at', { ascending: false })
+      .range(pageOffset, pageOffset + pageLimit - 1)
 
     if (logError) {
       console.error('[users] GET /:id/activities log error:', logError)
       return res.status(200).json({
         activities: [],
-        pagination: { total: 0, limit: pageLimit, offset: pageOffset, has_more: false },
+        pagination: paginationMeta(0, pageLimit, pageOffset),
+        hidden_by_privacy: false,
+        show_activity: settings.show_activity,
       })
     }
 
-    // Join the note metadata for each distinct target_id. activity_log
-    // doesn't have a declared FK to notes, so we have to fetch in two
-    // queries and stitch in JS — same trick as routes/activities.js.
     const noteIds = Array.from(
       new Set((logRows || []).map((r) => r.target_id).filter((id) => id != null))
     )
@@ -915,46 +1012,47 @@ router.get('/:id/activities', async (req, res) => {
     if (noteIds.length > 0) {
       const { data: notesData, error: notesError } = await supabaseAdmin
         .from('notes')
-        .select('id, title, subjects ( subject_name ), schools ( school_name ), archived_at')
+        .select('id, title, subjects ( subject_name ), schools ( school_name ), archived_at, status')
         .in('id', noteIds)
       if (!notesError) {
         for (const n of notesData || []) notesById[n.id] = n
       }
     }
 
-    const visibleLogRows = (logRows || []).filter((row) => {
-      const note = notesById[row.target_id]
-      return note && !note.archived_at
-    })
-    const total = visibleLogRows.length
-    const pagedLogRows = visibleLogRows.slice(pageOffset, pageOffset + pageLimit)
-    const rows = pagedLogRows.map((row) => {
-      const note = notesById[row.target_id] || null
-      return {
-        id: row.id,
-        type: row.activity_type,
-        note_id: row.target_id,
-        title: note && note.title ? note.title : 'Untitled note',
-        subject_name: note && note.subjects ? note.subjects.subject_name : null,
-        school_name: note && note.schools ? note.schools.school_name : null,
-        created_at: row.created_at,
-      }
-    })
+    // Keep only rows whose note is live (not archived). Only this page's
+    // metadata was fetched.
+    const rows = (logRows || [])
+      .filter((row) => {
+        const note = notesById[row.target_id]
+        return note && !note.archived_at
+      })
+      .map((row) => {
+        const note = notesById[row.target_id] || null
+        return {
+          id: row.id,
+          type: row.activity_type,
+          note_id: row.target_id,
+          title: note && note.title ? note.title : 'Untitled note',
+          subject_name: note && note.subjects ? note.subjects.subject_name : null,
+          school_name: note && note.schools ? note.schools.school_name : null,
+          created_at: row.created_at,
+        }
+      })
 
+    const total = typeof count === 'number' ? count : rows.length
     return res.status(200).json({
       activities: rows,
-      pagination: {
-        total,
-        limit: pageLimit,
-        offset: pageOffset,
-        has_more: pageOffset + pageLimit < total,
-      },
+      pagination: paginationMeta(total, pageLimit, pageOffset),
+      hidden_by_privacy: false,
+      show_activity: settings.show_activity,
     })
   } catch (err) {
     console.error('[users] GET /:id/activities exception:', err)
     return res.status(200).json({
       activities: [],
-      pagination: { total: 0, limit: pageLimit, offset: pageOffset, has_more: false },
+      pagination: paginationMeta(0, pageLimit, pageOffset),
+      hidden_by_privacy: false,
+      show_activity: settings.show_activity,
     })
   }
 })
@@ -1050,7 +1148,9 @@ router.patch('/:id', auth, async (req, res) => {
   }
 
   try {
-    const { data: updated, error } = await supabase
+    // Service role with an explicit ownership filter: the backend anon
+    // client has no user JWT, so RLS rejects the update.
+    const { data: updated, error } = await supabaseAdmin
       .from('users')
       .update(patch)
       .eq('id', userId)
@@ -1073,7 +1173,7 @@ router.patch('/:id', auth, async (req, res) => {
     // Fetch school name for the response shape (matches GET /:id).
     let schoolRow = null
     if (updated.school_id) {
-      const { data: sch, error: schError } = await supabase
+      const { data: sch, error: schError } = await supabaseAdmin
         .from('schools')
         .select('id, school_name')
         .eq('id', updated.school_id)
@@ -1081,8 +1181,8 @@ router.patch('/:id', auth, async (req, res) => {
       if (!schError) schoolRow = sch
     }
 
-    const profile = pickProfile(updated, schoolRow)
-    profile.joined_label = joinedLabel(updated.created_at)
+    const { settings } = await fetchUserSettings(updated.id)
+    const profile = shapeProfile(updated, schoolRow, settings, req.user, updated.id)
 
     return res.status(200).json({ user: profile })
   } catch (err) {
@@ -1167,11 +1267,11 @@ router.get('/me/export', auth, async (req, res) => {
   try {
     const [profileRes, notesRes, questionsRes, answersRes, bookmarksRes, foldersRes, activityRes] =
       await Promise.all([
-        supabase.from('users').select(PROFILE_SELECT).eq('id', uid).maybeSingle(),
-        supabase.from('notes').select('id, title, annotation, subject_id, grade_level, file_type, file_size, download_count, view_count, likes_count, bookmarks_count, status, created_at, updated_at').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
-        supabase.from('questions').select('id, title, body, status, grade_level, created_at, likes_count, answers_count').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
-        supabase.from('answers').select('id, question_id, content, created_at, likes_count, is_accepted, questions!inner(archived_at)').eq('user_id', uid).is('archived_at', null).is('questions.archived_at', null).order('created_at', { ascending: false }),
-        supabaseAdmin.from('bookmarks').select('id, note_id, created_at, notes!inner(archived_at)').eq('user_id', uid).is('notes.archived_at', null).order('created_at', { ascending: false }),
+        supabaseAdmin.from('users').select(PROFILE_SELECT).eq('id', uid).maybeSingle(),
+        supabaseAdmin.from('notes').select('id, title, annotation, subject_id, grade_level, file_type, file_size, download_count, view_count, likes_count, bookmarks_count, status, created_at, updated_at').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
+        supabaseAdmin.from('questions').select('id, title, body, status, grade_level, created_at, likes_count, answers_count').eq('user_id', uid).is('archived_at', null).order('created_at', { ascending: false }),
+        supabaseAdmin.from('answers').select('id, question_id, content, created_at, likes_count, is_accepted, questions!inner(archived_at)').eq('user_id', uid).is('archived_at', null).is('questions.archived_at', null).order('created_at', { ascending: false }),
+        supabaseAdmin.from('bookmarks').select('id, note_id, created_at, notes!inner(archived_at, status)').eq('user_id', uid).eq('notes.status', NOTE_STATUS_PUBLISHED).is('notes.archived_at', null).order('created_at', { ascending: false }),
         supabaseAdmin.from('folders').select('id, folder_name, created_at').eq('user_id', uid).order('created_at', { ascending: false }),
         supabaseAdmin.from('activity_log').select('id, activity_type, target_type, target_id, created_at').eq('user_id', uid).eq('target_type', 'note').order('created_at', { ascending: false }).limit(500),
       ])
@@ -1220,13 +1320,14 @@ router.get('/me/export', auth, async (req, res) => {
 // ---------- GET /api/users/me/bookmarks ----------
 // Auth required. Notes the signed-in user bookmarked, excluding archived notes.
 router.get('/me/bookmarks', auth, async (req, res) => {
-  const limit = Math.min(parseInt(req.query.limit) || 50, 100)
-  const offset = Math.max(parseInt(req.query.offset) || 0, 0)
+  const limit = clampLimit(req.query.limit)
+  const offset = clampOffset(req.query.offset)
   try {
     const { data: rows, error, count } = await supabaseAdmin
       .from('bookmarks')
-      .select('id, created_at, notes!inner ( id, title, subject_id, grade_level, created_at, updated_at, file_type, annotation, subjects ( subject_name ), schools ( school_name ), archived_at )', { count: 'exact' })
+      .select('id, created_at, notes!inner ( id, title, subject_id, grade_level, created_at, updated_at, file_type, annotation, subjects ( subject_name ), schools ( school_name ), archived_at, status )', { count: 'exact' })
       .eq('user_id', req.user.id)
+      .eq('notes.status', NOTE_STATUS_PUBLISHED)
       .is('notes.archived_at', null)
       .order('created_at', { ascending: false })
       .range(offset, offset + limit - 1)
@@ -1242,7 +1343,10 @@ router.get('/me/bookmarks', auth, async (req, res) => {
       ...(row.notes || {}),
     }))
 
-    return res.status(200).json({ bookmarks, pagination: { total: typeof count === 'number' ? count : bookmarks.length, limit, offset, has_more: offset + limit < (typeof count === 'number' ? count : bookmarks.length) } })
+    return res.status(200).json({
+      bookmarks,
+      pagination: paginationMeta(typeof count === 'number' ? count : bookmarks.length, limit, offset),
+    })
   } catch (err) {
     console.error('[users] GET /me/bookmarks exception:', err)
     return res.status(500).json({ message: 'Could not fetch bookmarks.' })
@@ -1257,13 +1361,16 @@ router.get('/me/bookmarks', auth, async (req, res) => {
 //
 // Returns { folders: [{ id, folder_name, created_at, note_count }] }.
 router.get('/me/folders', auth, async (req, res) => {
+  const limit = clampLimit(req.query.limit)
+  const offset = clampOffset(req.query.offset)
   try {
     // Step 1 — the user's folders (service role, so scope manually).
-    const { data: folders, error: foldersError } = await supabaseAdmin
+    const { data: folders, error: foldersError, count } = await supabaseAdmin
       .from('folders')
-      .select('id, folder_name, created_at')
+      .select('id, folder_name, created_at', { count: 'exact' })
       .eq('user_id', req.user.id)
       .order('created_at', { ascending: false })
+      .range(offset, offset + limit - 1)
 
     if (foldersError) {
       console.error('[users] GET /me/folders error:', foldersError)
@@ -1273,17 +1380,13 @@ router.get('/me/folders', auth, async (req, res) => {
     const folderList = folders || []
 
     // Step 2 — compute note_count for every folder in ONE query (no N+1).
-    // We fetch all folder_items rows whose folder_id is one of the user's
-    // folders, then tally per folder in JS. PostgREST in this setup rejects
-    // aggregate functions in `select` (PGRST123) and the client has no
-    // `.group()` helper, so a JS tally over a single filtered query is the
-    // reliable approach. Only query when the user has folders.
+    // Only published, non-archived notes count.
     let countsByFolder = {}
     if (folderList.length > 0) {
       const folderIds = folderList.map((f) => f.id)
       const { data: items, error: itemsError } = await supabaseAdmin
         .from('folder_items')
-        .select('folder_id, notes ( archived_at )')
+        .select('folder_id, notes ( archived_at, status )')
         .in('folder_id', folderIds)
 
       if (itemsError) {
@@ -1291,9 +1394,13 @@ router.get('/me/folders', auth, async (req, res) => {
         return res.status(500).json({ message: 'Could not fetch folder counts.' })
       }
 
-      // Tally counts in JS — one pass, no per-folder round-trip.
       for (const it of items || []) {
-        if (it.folder_id != null && !(it.notes && it.notes.archived_at)) {
+        if (
+          it.folder_id != null &&
+          it.notes &&
+          !it.notes.archived_at &&
+          it.notes.status === NOTE_STATUS_PUBLISHED
+        ) {
           countsByFolder[it.folder_id] = (countsByFolder[it.folder_id] || 0) + 1
         }
       }
@@ -1306,7 +1413,11 @@ router.get('/me/folders', auth, async (req, res) => {
       note_count: countsByFolder[f.id] || 0,
     }))
 
-    return res.status(200).json({ folders: foldersWithCounts })
+    const total = typeof count === 'number' ? count : foldersWithCounts.length
+    return res.status(200).json({
+      folders: foldersWithCounts,
+      pagination: paginationMeta(total, limit, offset),
+    })
   } catch (err) {
     console.error('[users] GET /me/folders exception:', err)
     return res.status(500).json({ message: 'Server error.' })
