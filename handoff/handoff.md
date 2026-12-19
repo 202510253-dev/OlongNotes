@@ -409,11 +409,16 @@ through the anon client.
 **Archive columns (Phase 6):** `notes`, `questions`, and `answers` each
 have nullable `archived_at` (timestamptz) and `archived_by` (FK to
 `users.id`). Base migration: `handoff/phase6-archive-migration.sql`
-(already applied by the user). Counter trigger migration:
-`handoff/phase6-archive-counters-migration.sql` (user must apply).
-`questions.answers_count` is maintained by
-`public.update_question_answers_count()` as the count of non-archived
-answers.
+(applied by the user). Counter trigger migration:
+`handoff/phase6-archive-counters-migration.sql` (applied by the user).
+`questions.answers_count` is maintained by the trigger
+`question_answers_count_trigger` (`AFTER INSERT OR DELETE OR UPDATE OF
+archived_at ON public.answers`), which calls
+`public.update_question_answers_count()` and counts non-archived
+answers. Purge grants migration:
+`handoff/phase6-archive-purge-grants.sql` (applied by the user) grants
+`SELECT, DELETE` on `public.question_tags` to `service_role` so permanent
+question purge can remove tag links.
 
 ### API reference
 
@@ -835,6 +840,53 @@ Ordered by likely value; pick with the user before starting.
 ---
 
 ## Session log
+
+### 2026-12-19 — Phase 6 browser verification, purge grants, title fix
+
+- Browser-verified the Phase 6 admin flows on `http://localhost:3001`
+  with the live Supabase database (in-page DOM events in the preview tab;
+  pointer clicks did not reach the page in this environment):
+  - Q&A search, counts, question archive modal, and list refresh.
+  - Q&A numbered pagination: 20 rows per page; page 2 showed 13 rows for
+    33 total questions.
+  - Archive search, type counts, pagination (21 archived test questions),
+    restore, and permanent delete.
+  - Parent-archived answer restore block: Restore button disabled with
+    title `Restore the parent question first.`; API returned 409
+    `Cannot restore this answer until its question is restored.`
+  - Counts updated correctly when archiving/restoring an accepted answer
+    and its question, then returned to 11 questions, 7 unanswered,
+    4 answered, 13 answers.
+  - 390px width: no page overflow (`docScrollWidth` 380, `innerWidth`
+    390); tables scroll inside `.admin-table-wrap`.
+  - Dark mode: `data-theme="dark"` applied dark tokens to body, cards,
+    tables, and pager.
+  - Note restore/purge and answer purge in the Archive tab: created a
+    disposable note (id 87, with a small PDF) and answer (id 33 on
+    existing question 21). Note restore showed the modal and
+    `Item restored.`; after re-archive, permanent delete showed
+    `Note permanently deleted.`, the row left Archive, `/api/notes/87`
+    returned 404, and the storage file was removed. Answer permanent
+    delete showed `Answer permanently deleted.` and removed the row.
+  - Cleanup: all test questions, note, answer, and storage file removed.
+    Archive counts returned to 0; overall Q&A counts stayed 11 / 7 / 4 /
+    13; the target question returned to `unanswered` with 0 answers.
+- Added `handoff/phase6-archive-purge-grants.sql` (applied by the user):
+  `GRANT SELECT, DELETE ON public.question_tags TO service_role;`.
+  Fixed the permission error that blocked permanent question purge from
+  the Archive tab (question tag links were deleted through
+  `supabaseAdmin`).
+- Fixed archived answer title summaries in `routes/admin.js`: replaced a
+  broken character (`U+FFFD`) with the ellipsis `…` (`U+2026`).
+- Counter migration applied by the user before browser verification;
+  trigger confirmed as `question_answers_count_trigger AFTER INSERT OR
+  DELETE OR UPDATE OF archived_at ON public.answers`.
+- `node --check routes/admin.js` passed after the title fix.
+- Not checked: note restore/purge through pointer clicks in a normal
+  browser session (used in-page DOM events); browser verification used
+  the existing dev server on port 3001.
+- Changes left uncommitted for the user to push: `routes/admin.js`,
+  `handoff/phase6-archive-purge-grants.sql`, and this handoff file.
 
 ### 2026-12-18 — Archive, dedicated Q&A dashboard, numbered pagination
 
