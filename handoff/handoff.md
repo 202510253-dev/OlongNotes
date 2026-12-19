@@ -415,10 +415,11 @@ have nullable `archived_at` (timestamptz) and `archived_by` (FK to
 `question_answers_count_trigger` (`AFTER INSERT OR DELETE OR UPDATE OF
 archived_at ON public.answers`), which calls
 `public.update_question_answers_count()` and counts non-archived
-answers. Purge grants migration:
-`handoff/phase6-archive-purge-grants.sql` (applied by the user) grants
-`SELECT, DELETE` on `public.question_tags` to `service_role` so permanent
-question purge can remove tag links.
+answers. Question tags grants:
+`handoff/phase6-archive-purge-grants.sql` grants `SELECT, INSERT, DELETE`
+on `public.question_tags` to `service_role` so tagged question creation
+can insert tags and permanent question purge can remove them. (`SELECT`
+and `DELETE` applied by the user; re-run the file for `INSERT`.)
 
 ### API reference
 
@@ -876,6 +877,12 @@ Ordered by likely value; pick with the user before starting.
   Fixed the permission error that blocked permanent question purge from
   the Archive tab (question tag links were deleted through
   `supabaseAdmin`).
+- Follow-up: added `INSERT` to `handoff/phase6-archive-purge-grants.sql`
+  (`GRANT SELECT, INSERT, DELETE ON public.question_tags TO service_role`)
+  so tagged question creation can persist tags. Live probe before
+  applying: `SELECT`/`DELETE` OK, `INSERT` still `42501`; re-run the file
+  in Supabase. Counters verified live: 0 mismatches, archive/restore/delete
+  adjust `answers_count` by 1, 11 questions (7 unanswered / 4 answered).
 - Fixed archived answer title summaries in `routes/admin.js`: replaced a
   broken character (`U+FFFD`) with the ellipsis `…` (`U+2026`).
 - Counter migration applied by the user before browser verification;
