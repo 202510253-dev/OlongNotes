@@ -640,7 +640,20 @@ router.get('/reports', async (req, res) => {
       }
     }
 
-    // Parent questions for answer targets (archived labels).
+    const reportersById = {}
+    for (const u of reportersRes.data || []) reportersById[u.id] = u
+
+    const notesById = {}
+    for (const n of notesRes.data || []) notesById[n.id] = n
+
+    const questionsById = {}
+    for (const q of questionsRes.data || []) questionsById[q.id] = q
+
+    const answersById = {}
+    for (const a of answersRes.data || []) answersById[a.id] = a
+
+    // Parent questions for answer targets (archived labels). Merge into
+    // questionsById so archived parents are available below.
     if (answerIds.size) {
       const parentIds = new Set((answersRes.data || []).map((a) => a.question_id).filter((x) => x != null))
       if (parentIds.size) {
@@ -653,18 +666,6 @@ router.get('/reports', async (req, res) => {
         }
       }
     }
-
-    const reportersById = {}
-    for (const u of reportersRes.data || []) reportersById[u.id] = u
-
-    const notesById = {}
-    for (const n of notesRes.data || []) notesById[n.id] = n
-
-    const questionsById = {}
-    for (const q of questionsRes.data || []) questionsById[q.id] = q
-
-    const answersById = {}
-    for (const a of answersRes.data || []) answersById[a.id] = a
 
     const hydrated = reports.map((r) => {
       const reporter = reportersById[r.reporter_id] || null
@@ -1118,21 +1119,21 @@ router.get('/archive', async (req, res) => {
     const archivedByIds = new Set()
     let rawItems = []
 
-    async function mapNote(n) {
+    function mapNote(n) {
       const item = { type: 'note', id: n.id, title: n.title || '', excerpt: n.annotation || '', author: (n.users && n.users.user_name) || 'Unknown',
         archived_at: n.archived_at, archived_by_id: n.archived_by, context: { status: n.status, has_file: !!n.file_url } }
       if (n.archived_by != null) archivedByIds.add(n.archived_by)
       return item
     }
-    async function mapQuestion(qrow) {
+    function mapQuestion(qrow) {
       const item = { type: 'question', id: qrow.id, title: qrow.title || '', excerpt: (qrow.body || '').slice(0, ANSWER_PREVIEW_LENGTH), author: (qrow.users && qrow.users.user_name) || 'Unknown',
         archived_at: qrow.archived_at, archived_by_id: qrow.archived_by, context: { status: qrow.status } }
       if (qrow.archived_by != null) archivedByIds.add(qrow.archived_by)
       return item
     }
-    async function mapAnswer(a) {
+    function mapAnswer(a) {
       const content = typeof a.content === 'string' ? a.content : ''
-      const item = { type: 'answer', id: a.id, title: content.slice(0, ANSWER_PREVIEW_LENGTH) + (content.length > ANSWER_PREVIEW_LENGTH ? '…' : ''),
+      const item = { type: 'answer', id: a.id, title: content.slice(0, ANSWER_PREVIEW_LENGTH) + (content.length > ANSWER_PREVIEW_LENGTH ? 'â€¦' : ''),
         excerpt: content.slice(0, ANSWER_PREVIEW_LENGTH), author: (a.users && a.users.user_name) || 'Unknown',
         archived_at: a.archived_at, archived_by_id: a.archived_by,
         context: { question_id: a.question_id, question_title: (a.questions && a.questions.title) || '', question_archived: !!(a.questions && a.questions.archived_at),
@@ -1181,13 +1182,12 @@ router.get('/archive', async (req, res) => {
         const { count: c, data, error } = await query
         if (error) throw error
         total = typeof c === 'number' ? c : (data || []).length
-        for (const n of data || []) rawItems.push(await mapNote(n))
+        for (const n of data || []) rawItems.push(mapNote(n))
       } else {
         const { data, error } = await query
         if (error) throw error
         for (const n of data || []) {
-          const item = await mapNote(n)
-          rawItems.push(item)
+          rawItems.push(mapNote(n))
         }
       }
     }
@@ -1200,11 +1200,11 @@ router.get('/archive', async (req, res) => {
         const { count: c, data, error } = await query
         if (error) throw error
         total = typeof c === 'number' ? c : (data || []).length
-        for (const qrow of data || []) rawItems.push(await mapQuestion(qrow))
+        for (const qrow of data || []) rawItems.push(mapQuestion(qrow))
       } else {
         const { data, error } = await query
         if (error) throw error
-        for (const qrow of data || []) rawItems.push(await mapQuestion(qrow))
+        for (const qrow of data || []) rawItems.push(mapQuestion(qrow))
       }
     }
     if (type === 'answer' || type === 'all') {
@@ -1216,11 +1216,11 @@ router.get('/archive', async (req, res) => {
         const { count: c, data, error } = await query
         if (error) throw error
         total = typeof c === 'number' ? c : (data || []).length
-        for (const a of data || []) rawItems.push(await mapAnswer(a))
+        for (const a of data || []) rawItems.push(mapAnswer(a))
       } else {
         const { data, error } = await query
         if (error) throw error
-        for (const a of data || []) rawItems.push(await mapAnswer(a))
+        for (const a of data || []) rawItems.push(mapAnswer(a))
       }
     }
 
