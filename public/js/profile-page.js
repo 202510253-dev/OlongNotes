@@ -584,6 +584,20 @@
 
   // ---------- Tab activation ----------
 
+  function scrollActiveTabIntoView(behavior) {
+    if (!els.tabs) return;
+    const activeTab = document.querySelector('.profile-tab.is-active');
+    if (!activeTab) return;
+    if (els.tabs.scrollWidth <= els.tabs.clientWidth + 1) return;
+    const box = els.tabs.getBoundingClientRect();
+    const rect = activeTab.getBoundingClientRect();
+    const margin = 12;
+    if (rect.left < box.left + margin || rect.right > box.right - margin) {
+      const delta = (rect.left + rect.width / 2) - (box.left + box.width / 2);
+      els.tabs.scrollTo({ left: els.tabs.scrollLeft + delta, behavior: behavior || 'smooth' });
+    }
+  }
+
   function activate(tabName) {
     if (tabName === 'settings' || tabName === 'bookmarks') {
       if (!isOwner()) tabName = 'overview';
@@ -605,16 +619,7 @@
       }
     } catch (_) { /* best-effort */ }
 
-    const activeTab = tabs.length ? document.querySelector('.profile-tab.is-active') : null;
-    if (activeTab && els.tabs && els.tabs.scrollWidth > els.tabs.clientWidth + 1) {
-      const box = els.tabs.getBoundingClientRect();
-      const rect = activeTab.getBoundingClientRect();
-      const margin = 12;
-      if (rect.left < box.left + margin || rect.right > box.right - margin) {
-        const delta = (rect.left + rect.width / 2) - (box.left + box.width / 2);
-        els.tabs.scrollTo({ left: els.tabs.scrollLeft + delta, behavior: 'smooth' });
-      }
-    }
+    scrollActiveTabIntoView('smooth');
 
     if (tabName === 'notes' && !loadedTabs.has('notes')) {
       loadedTabs.add('notes');
@@ -2979,6 +2984,7 @@
     document.querySelectorAll('.profile-tab').forEach((tab) => {
       tab.addEventListener('click', () => activate(tab.dataset.tab));
     });
+    window.addEventListener('resize', () => scrollActiveTabIntoView('auto'));
 
     bindSettingsNav();
     bindNotesSearch();
