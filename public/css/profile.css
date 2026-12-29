@@ -199,6 +199,7 @@
   font-size: 0.85rem;
   color: rgba(255, 255, 255, 0.7);
   margin: 0 0 10px;
+  overflow-wrap: anywhere;
 }
 .profile-hero__bio {
   font-family: 'Inter', sans-serif;
@@ -258,7 +259,11 @@
   margin-top: 22px;
   border-bottom: 1px solid var(--gray-200);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
+.profile-tabs::-webkit-scrollbar { display: none; }
 .profile-tab {
   font-family: 'Inter', sans-serif;
   font-size: 0.88rem;
@@ -270,6 +275,7 @@
   cursor: pointer;
   position: relative;
   white-space: nowrap;
+  flex: 0 0 auto;
   transition: color 0.15s ease;
 }
 .profile-tab:hover { color: var(--navy); }
@@ -279,7 +285,7 @@
   position: absolute;
   left: 16px;
   right: 16px;
-  bottom: -1px;
+  bottom: 0;
   height: 2px;
   border-radius: 2px;
   background: var(--accent-blue);
@@ -350,7 +356,14 @@
   color: var(--gray-600);
 }
 .profile-details__label svg { color: var(--accent-blue); flex-shrink: 0; }
-.profile-details__value { color: var(--navy); font-weight: 600; text-align: right; }
+.profile-details__value {
+  color: var(--navy);
+  font-weight: 600;
+  text-align: right;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 
 .profile-tags-block { border-top: 1px solid var(--gray-100); padding-top: 16px; }
 .profile-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
@@ -709,6 +722,8 @@
   font-weight: 700;
   color: var(--navy);
   margin: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
 }
 .activity-item__date {
   flex-shrink: 0;
@@ -752,6 +767,13 @@
   font-family: 'Inter', sans-serif;
   font-size: 0.78rem;
   color: var(--gray-600);
+}
+.activity-item__stats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  min-width: 0;
 }
 .activity-item__upvotes {
   margin-left: auto;
@@ -2016,7 +2038,19 @@
 /* With the fixed-height banner, keep the edit button pinned to the
      banner's top-right, clear of the overlapping avatar/content below.
      min-height keeps it a ≥44px tap-friendly touch target on mobile. */
-  .profile-hero__banner-edit { top: 12px; bottom: auto; right: 12px; min-height: 44px; }
+  .profile-hero__banner-edit { top: 12px; bottom: auto; right: 12px; min-height: 44px; opacity: 1; }
+  .profile-hero__avatar-edit {
+    opacity: 1;
+    background: linear-gradient(to top, rgba(11, 31, 77, 0.72) 0%, rgba(11, 31, 77, 0) 48%);
+  }
+  .profile-hero__avatar-edit svg {
+    position: absolute;
+    left: 50%;
+    bottom: 6px;
+    transform: translateX(-50%);
+    width: 14px;
+    height: 14px;
+  }
   /* Settings rows — stack control under text on any narrow tablet or
      phone so toggles/buttons never sit squeezed on the same line. */
   .settings-row { align-items: flex-start; flex-wrap: wrap; }
@@ -2033,44 +2067,94 @@
 }
 @media (max-width: 600px) {
   .notes-toolbar__actions { width: 100%; }
-  .search-field { flex: 1; }
-  .search-field input { width: 100%; }
+  .search-field { flex: 1; min-width: 0; }
+  .search-field input { width: 100%; min-width: 0; }
   .settings-actions .btn { width: 100%; }
   .settings-panel-head { flex-wrap: wrap; }
   .settings-group, .settings-danger-zone { margin-top: 16px; padding-top: 16px; }
   .settings-row { gap: 12px; }
-  /* Keep padding-top at 150px so the avatar still straddles the 200px
-     banner on small phones — only tighten the side/bottom padding. */
   .profile-hero__content { padding: 150px 18px 22px; }
   .profile-hero__stats { gap: 16px; }
   .profile-hero__stats strong { font-size: 1rem; }
   .profile-hero__stats span { font-size: 0.62rem; }
 
-  /* Owner tabs + settings sub-nav: stop horizontal-scroll clipping —
-     wrap onto extra lines so no label is ever cut off on a phone. */
-  .profile-tabs { flex-wrap: wrap; overflow-x: visible; }
-  .profile-tab { padding: 10px 12px; }
-  .settings-nav { flex-wrap: wrap; overflow-x: visible; }
+  /* Tabs: one scrollable row — never wrap into an orphan second row. */
+  .profile-tabs { flex-wrap: nowrap; overflow-x: auto; gap: 0; }
+  .profile-tab { min-height: 44px; padding: 10px 12px; }
+  .profile-tab.is-active::after { left: 12px; right: 12px; bottom: 0; }
+
+  /* Settings sub-nav: even 2x2 grid instead of ragged wrapping. */
+  .settings-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+    overflow-x: visible;
+  }
+  .settings-nav li { min-width: 0; }
+  .settings-nav a { padding: 10px 8px; gap: 6px; font-size: 0.78rem; overflow: hidden; }
+  .settings-nav a svg { width: 14px; height: 14px; }
+
+  /* 16px fields prevent iOS Safari focus zoom on form inputs. */
+  .search-field input,
+  .settings-field input,
+  .settings-field textarea,
+  .settings-field select,
+  .settings-field.cselect .cselect__trigger,
+  .collection-create-form input { font-size: 16px; }
+
+  /* Activity rows: date always under the title; stats wrap as a group. */
+  .activity-item { gap: 10px; }
+  .activity-item__top { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .activity-item__top + .activity-item__meta { margin-top: 6px; }
+  .activity-item__meta { gap: 6px 12px; }
+  .activity-item__stats { gap: 4px 12px; }
 }
 @media (max-width: 480px) {
   .profile-hero__avatar { width: 76px; height: 76px; font-size: 1.3rem; }
-  .profile-hero__meta { gap: 14px; flex-direction: column; align-items: center; }
-  .profile-hero__stats { gap: 14px; }
-  .profile-hero__stats strong { font-size: 0.95rem; }
+
+  /* Hero meta becomes compact centered chips instead of a 3-row list. */
+  .profile-hero__meta {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px 8px;
+    padding-bottom: 14px;
+    margin-bottom: 14px;
+  }
+  .profile-hero__meta > span {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    font-size: 0.76rem;
+    line-height: 1.3;
+  }
+  .profile-hero__meta > span > span { font-size: inherit; }
+  .profile-hero__handle { font-size: 0.82rem; margin-bottom: 8px; }
+  .profile-hero__bio { margin-bottom: 12px; }
+
+  /* Stats: equal 4-column grid with subtle dividers; wraps cleanly at 320-360px. */
+  .profile-hero__stats {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    width: 100%;
+    gap: 0;
+  }
+  .profile-hero__stats div { align-items: center; padding: 0 3px; text-align: center; }
+  .profile-hero__stats div + div { border-left: 1px solid rgba(255, 255, 255, 0.16); }
+  .profile-hero__stats strong { font-size: 1rem; }
+  .profile-hero__stats span { font-size: 0.6rem; line-height: 1.25; letter-spacing: 0.02em; }
+
+  /* About Me rows: stack label above value, left aligned, long email wraps. */
+  .profile-details li { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .profile-details__value { text-align: left; padding-left: 23px; }
+
   .profile-tabs { margin-top: 16px; }
   .profile-tab { padding: 10px 12px; font-size: 0.82rem; }
-  /* Compact the banner edit button on the smallest screens. */
   .profile-hero__banner-edit { padding: 6px 10px; font-size: 0.76rem; gap: 6px; }
   .profile-hero__banner-edit svg { width: 14px; height: 14px; }
 
-  /* Settings — single scrollable tab strip + stacking rows (rows now
-     wrap from the 720px block above; keep the tighter sizing here). */
   .settings-nav-card { padding: 8px; border-radius: 14px; }
-  .settings-nav a {
-    padding: 9px 12px;
-    font-size: 0.8rem;
-    border-radius: 8px;
-  }
+  .settings-nav a { padding: 9px 8px; font-size: 0.78rem; border-radius: 8px; }
   .settings-danger-zone { padding: 12px 14px; }
   .settings-preview-tag { font-size: 0.62rem; padding: 3px 8px; }
 }
@@ -2326,6 +2410,8 @@ body.modal-open { overflow: hidden; padding-right: var(--modal-scrollbar, 0px); 
   .collection-create-form__actions { justify-content: flex-end; }
 }
 @media (max-width: 360px) {
+  .settings-nav a { justify-content: center; padding: 9px 6px; gap: 0; }
+  .settings-nav a svg { display: none; }
   .collection-modal__panel { width: calc(100vw - 16px); max-width: calc(100vw - 16px); }
   .collection-modal__head { padding: 14px 14px 10px; }
   .collection-modal__body { padding: 12px; }

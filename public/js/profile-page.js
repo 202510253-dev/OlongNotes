@@ -605,6 +605,17 @@
       }
     } catch (_) { /* best-effort */ }
 
+    const activeTab = tabs.length ? document.querySelector('.profile-tab.is-active') : null;
+    if (activeTab && els.tabs && els.tabs.scrollWidth > els.tabs.clientWidth + 1) {
+      const box = els.tabs.getBoundingClientRect();
+      const rect = activeTab.getBoundingClientRect();
+      const margin = 12;
+      if (rect.left < box.left + margin || rect.right > box.right - margin) {
+        const delta = (rect.left + rect.width / 2) - (box.left + box.width / 2);
+        els.tabs.scrollTo({ left: els.tabs.scrollLeft + delta, behavior: 'smooth' });
+      }
+    }
+
     if (tabName === 'notes' && !loadedTabs.has('notes')) {
       loadedTabs.add('notes');
       loadMyNotes();
@@ -1172,10 +1183,17 @@
     const cards = notes.map((n) => {
       const subject = (n.subjects && n.subjects.subject_name) || 'General';
       const fileType = n.file_type || '';
-      const fallbackDescription = fileType
-        ? 'Uploaded as ' + fileType.split('/').pop().toUpperCase() + '.'
-        : 'Uploaded note.';
-      const description = n.annotation || fallbackDescription;
+      const badge = badgeText(fileType);
+      const fallbackDescription = !fileType
+        ? 'Uploaded note.'
+        : ({
+            PDF: 'Uploaded PDF document.',
+            DOCX: 'Uploaded Word document.',
+            XLSX: 'Uploaded Excel spreadsheet.',
+            PPTX: 'Uploaded PowerPoint presentation.',
+            IMG: 'Uploaded image.',
+          }[badge] || 'Uploaded note.');
+      const description = (n.annotation && String(n.annotation).trim()) || fallbackDescription;
       const likes = typeof n.likes_count === 'number' ? n.likes_count : 0;
       const downloads = typeof n.download_count === 'number' ? n.download_count : 0;
       const grade = canSeeSchool ? (n.grade_level || '') : '';
@@ -1184,7 +1202,7 @@
         '<article class="doc-card" data-note-id="' + escapeHtml(String(n.id)) + '">' +
           '<div class="doc-card__top">' +
             fileIconHtml(fileType, 'doc-card__file-icon') +
-            '<span class="doc-card__badge">' + escapeHtml(badgeText(fileType)) + '</span>' +
+            '<span class="doc-card__badge">' + escapeHtml(badge) + '</span>' +
           '</div>' +
           '<p class="doc-card__title">' + escapeHtml(n.title || 'Untitled') + '</p>' +
           '<p class="doc-card__caption">' + escapeHtml(description) + '</p>' +
@@ -1336,6 +1354,8 @@
   function activityQuestionItem(q) {
     const subj = (q.subjects && q.subjects.subject_name) || 'General';
     const date = joinedLabel(q.created_at);
+    const answerCount = Number(q.answers_count) || 0;
+    const likeCount = Number(q.likes_count) || 0;
     return (
       '<div class="activity-item">' +
         '<span class="activity-item__icon activity-item__icon--question" aria-hidden="true">' +
@@ -1348,13 +1368,15 @@
           '</div>' +
           '<div class="activity-item__meta">' +
             '<span class="activity-item__tag">' + escapeHtml(subj) + '</span>' +
-            '<span class="activity-item__stat">' +
-              '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z"/></svg>' +
-              (q.answers_count || 0) + ' Answer' + (q.answers_count === 1 ? '' : 's') +
-            '</span>' +
-            '<span class="activity-item__stat">' +
-              '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' +
-              (q.likes_count || 0) + ' Likes' +
+            '<span class="activity-item__stats">' +
+              '<span class="activity-item__stat">' +
+                '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z"/></svg>' +
+                answerCount + ' Answer' + (answerCount === 1 ? '' : 's') +
+              '</span>' +
+              '<span class="activity-item__stat">' +
+                '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>' +
+                likeCount + ' Like' + (likeCount === 1 ? '' : 's') +
+              '</span>' +
             '</span>' +
           '</div>' +
         '</div>' +
