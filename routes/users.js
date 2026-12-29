@@ -180,7 +180,9 @@ function shapeProfile(row, schoolRow, settings, viewer, userId) {
   profile.joined_label = joinedLabel(row.created_at)
   const privileged = isOwnerOrAdmin(viewer, userId)
   const s = settings || DEFAULT_USER_SETTINGS
-  if (s.show_email) profile.email = row.email || null
+  // Owner/admin always get their own email; visitors only when the owner
+  // chose show_email.
+  if (s.show_email || privileged) profile.email = row.email || null
   if (!s.show_school_grade && !privileged) {
     profile.school_id = null
     profile.school_name = null
@@ -266,13 +268,24 @@ const IMAGE_EXT_MIME = {
   webp: 'image/webp',
 }
 
+// Inverse of IMAGE_EXT_MIME: canonical MIME -> stored file extension.
+const IMAGE_MIME_EXT = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+}
+
 const uploadProfileImage = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: PROFILE_IMAGE_MAX_BYTES },
   fileFilter: (req, file, cb) => {
-    const ext = file.originalname.split('.').pop().toLowerCase()
-    const mime = IMAGE_EXT_MIME[ext] || file.mimetype
-    if (PROFILE_IMAGE_MIMES.has(mime)) {
+    // Resolve the MIME from the extension ONLY, and only when the
+    // extension is a known key. Never fall back to file.mimetype, so a
+    // disguised .exe/.html cannot be stored by faking the client MIME.
+    const parts = String(file.originalname || '').split('.')
+    const ext = parts.length > 1 ? parts.pop().toLowerCase() : ''
+    const mime = IMAGE_EXT_MIME[ext]
+    if (mime && PROFILE_IMAGE_MIMES.has(mime)) {
       // Normalize the stored mimetype to our canonical value so the DB
       // row and the <img> always see a known type.
       file.mimetype = mime
@@ -329,7 +342,12 @@ async function uploadProfileImageRoute(req, res, { folder, column }) {
     return res.status(400).json({ message: 'No image file was uploaded.' })
   }
 
-  const ext = file.originalname.split('.').pop().toLowerCase()
+  // Stored extension comes from the normalized MIME (set in fileFilter),
+  // never from the client's filename.
+  const ext = IMAGE_MIME_EXT[file.mimetype]
+  if (!ext) {
+    return res.status(400).json({ message: 'File type not allowed' })
+  }
   const fileName = `${randomUUID()}.${ext}`
   const filePath = `${folder}/${req.user.id}/${fileName}`
 
@@ -720,10 +738,19 @@ router.get('/:id/questions', async (req, res) => {
 
     const ids = (rows || []).map((r) => r.id)
     if (ids.length) {
-      const { data: ansRows } = await supabaseAdmin.from('answers').select('question_id').is('archived_at', null).in('question_id', ids)
+      // Guard both lookups: a failed query must be a 500, not silent zeros.
+      const { data: ansRows, error: ansError } = await supabaseAdmin.from('answers').select('question_id').is('archived_at', null).in('question_id', ids)
+      if (ansError) {
+        console.error('[users] GET /:id/questions answers count error:', ansError)
+        return res.status(500).json({ message: 'Could not fetch questions.' })
+      }
       const counts = {}
       for (const r of ansRows || []) counts[r.question_id] = (counts[r.question_id] || 0) + 1
-      const { data: acceptedRows } = await supabaseAdmin.from('answers').select('question_id').eq('is_accepted', true).is('archived_at', null).in('question_id', ids)
+      const { data: acceptedRows, error: acceptedError } = await supabaseAdmin.from('answers').select('question_id').eq('is_accepted', true).is('archived_at', null).in('question_id', ids)
+      if (acceptedError) {
+        console.error('[users] GET /:id/questions accepted answers error:', acceptedError)
+        return res.status(500).json({ message: 'Could not fetch questions.' })
+      }
       const accepted = new Set((acceptedRows || []).map((r) => r.question_id))
       for (const r of rows || []) {
         r.answers_count = counts[r.id] || 0
@@ -731,9 +758,16 @@ router.get('/:id/questions', async (req, res) => {
       }
     }
 
-    const total = typeof count === 'number' ? count : (rows || []).length
+    // Grade privacy: visitors never see grade_level when the owner hides
+    // school/grade (same rule as GET /:id/notes and shapeProfile).
+    let questions = rows || []
+    if (!settings.show_school_grade && !privileged) {
+      questions = questions.map((q) => ({ ...q, grade_level: null }))
+    }
+
+    const total = typeof count === 'number' ? count : questions.length
     return res.status(200).json({
-      questions: rows || [],
+      questions,
       pagination: paginationMeta(total, pageLimit, pageOffset),
       hidden_by_privacy: false,
       show_activity: settings.show_activity,
@@ -788,13 +822,23 @@ router.get('/:id/answers', async (req, res) => {
       return res.status(500).json({ message: 'Could not fetch answers.' })
     }
 
-    const truncated = (rows || []).map((r) => ({
-      ...r,
-      content_preview:
-        typeof r.content === 'string' && r.content.length > 200
-          ? r.content.slice(0, 200) + '…'
-          : r.content,
-    }))
+    // Map to an explicit public shape: never send the full answer body,
+    // and strip questions.archived_at (selected only to power the filter).
+    const truncated = (rows || []).map((r) => {
+      const q = r.questions || null
+      return {
+        id: r.id,
+        question_id: r.question_id,
+        content_preview:
+          typeof r.content === 'string' && r.content.length > 200
+            ? r.content.slice(0, 200) + '…'
+            : r.content,
+        created_at: r.created_at,
+        likes_count: r.likes_count,
+        is_accepted: r.is_accepted,
+        questions: q ? { id: q.id, title: q.title, subjects: q.subjects } : null,
+      }
+    })
 
     const total = typeof count === 'number' ? count : truncated.length
     return res.status(200).json({
@@ -883,6 +927,23 @@ router.get('/:id/stats', async (req, res) => {
         return typeof count === 'number' ? count : 0
       })
       .catch(() => 0)
+    // Likes given: service-role inner-join counts that skip archived or
+    // unpublished parents (mirrors safeBookmarkCount). A raw user_id count
+    // also counted likes on hidden notes/questions/answers.
+    // Note: PostgREST nested embed filters (answers.questions.archived_at)
+    // may be rejected on some versions; the answers.archived_at filter is
+    // the minimum guarantee if the nested one is not accepted.
+    const safeLikesGivenCount = (table, select, applyFilters) => {
+      let q = supabaseAdmin
+        .from(table)
+        .select(select, { count: 'exact', head: true })
+        .eq('user_id', userId)
+      if (applyFilters) q = applyFilters(q)
+      return q.then(({ count, error }) => {
+        if (error) { console.error(`[users] ${table} count error:`, error); return 0 }
+        return typeof count === 'number' ? count : 0
+      }).catch(() => 0)
+    }
 
     const [
       uploads,
@@ -900,9 +961,12 @@ router.get('/:id/stats', async (req, res) => {
     ] = await Promise.all([
       countPublishedNotes(userId),
       safeSum('notes', 'download_count', 'user_id', userId, publishedNotesFilter),
-      safeCount('likes', 'user_id', userId),
-      safeCount('question_likes', 'user_id', userId),
-      safeCount('answer_likes', 'user_id', userId),
+      safeLikesGivenCount('likes', 'id, notes!inner(id)', (q) =>
+        q.eq('notes.status', NOTE_STATUS_PUBLISHED).is('notes.archived_at', null)),
+      safeLikesGivenCount('question_likes', 'id, questions!inner(id)', (q) =>
+        q.is('questions.archived_at', null)),
+      safeLikesGivenCount('answer_likes', 'id, answers!inner(id, questions!inner(id))', (q) =>
+        q.is('answers.archived_at', null).is('answers.questions.archived_at', null)),
       safeBookmarkCount(),
       answerCount(),
       answerCount((q) => q.eq('is_accepted', true)),
@@ -984,24 +1048,22 @@ router.get('/:id/activities', async (req, res) => {
   }
 
   try {
-    // Page in the database with an exact count; hydrate metadata only for
-    // the page's note ids (activity_log has no declared FK to notes).
-    const { data: logRows, error: logError, count } = await supabaseAdmin
+    // Fetch every note-targeted log row for this user, newest first. No
+    // range/count here: the live-note check needs note metadata, so we
+    // filter to visible rows FIRST and page in JS afterwards. Paging in
+    // the DB made total/has_more include hidden rows, so pages came back
+    // short or empty and "Load more" never ended. Mirrors
+    // routes/activities.js GET /.
+    const { data: logRows, error: logError } = await supabaseAdmin
       .from('activity_log')
-      .select('id, activity_type, target_id, created_at', { count: 'exact' })
+      .select('id, activity_type, target_id, created_at')
       .eq('user_id', userId)
       .eq('target_type', 'note')
       .order('created_at', { ascending: false })
-      .range(pageOffset, pageOffset + pageLimit - 1)
 
     if (logError) {
       console.error('[users] GET /:id/activities log error:', logError)
-      return res.status(200).json({
-        activities: [],
-        pagination: paginationMeta(0, pageLimit, pageOffset),
-        hidden_by_privacy: false,
-        show_activity: settings.show_activity,
-      })
+      return res.status(500).json({ message: 'Could not fetch activities.' })
     }
 
     const noteIds = Array.from(
@@ -1019,13 +1081,15 @@ router.get('/:id/activities', async (req, res) => {
       }
     }
 
-    // Keep only rows whose note is live (not archived). Only this page's
-    // metadata was fetched.
-    const rows = (logRows || [])
-      .filter((row) => {
-        const note = notesById[row.target_id]
-        return note && !note.archived_at
-      })
+    // Keep only rows whose note is live: not archived AND published.
+    const visible = (logRows || []).filter((row) => {
+      const note = notesById[row.target_id]
+      return note && !note.archived_at && note.status === NOTE_STATUS_PUBLISHED
+    })
+
+    const total = visible.length
+    const rows = visible
+      .slice(pageOffset, pageOffset + pageLimit)
       .map((row) => {
         const note = notesById[row.target_id] || null
         return {
@@ -1039,7 +1103,6 @@ router.get('/:id/activities', async (req, res) => {
         }
       })
 
-    const total = typeof count === 'number' ? count : rows.length
     return res.status(200).json({
       activities: rows,
       pagination: paginationMeta(total, pageLimit, pageOffset),
@@ -1048,12 +1111,7 @@ router.get('/:id/activities', async (req, res) => {
     })
   } catch (err) {
     console.error('[users] GET /:id/activities exception:', err)
-    return res.status(200).json({
-      activities: [],
-      pagination: paginationMeta(0, pageLimit, pageOffset),
-      hidden_by_privacy: false,
-      show_activity: settings.show_activity,
-    })
+    return res.status(500).json({ message: 'Could not fetch activities.' })
   }
 })
 
@@ -1337,11 +1395,16 @@ router.get('/me/bookmarks', auth, async (req, res) => {
       return res.status(500).json({ message: 'Could not fetch bookmarks.' })
     }
 
-    const bookmarks = (rows || []).map((row) => ({
-      id: row.id,
-      bookmarked_at: row.created_at,
-      ...(row.notes || {}),
-    }))
+    // Public note fields only: drop archived_at/status, which were
+    // selected only to power the filter above.
+    const bookmarks = (rows || []).map((row) => {
+      const { archived_at, status, ...note } = row.notes || {}
+      return {
+        id: row.id,
+        bookmarked_at: row.created_at,
+        ...note,
+      }
+    })
 
     return res.status(200).json({
       bookmarks,

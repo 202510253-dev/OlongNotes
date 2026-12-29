@@ -410,7 +410,9 @@ router.post('/change-password', auth, [
             password: current_password,
         })
         if (signInError) {
-            return res.status(401).json({ message: 'Current password is incorrect.' })
+            // 403: the session is valid (401 on this route only comes from
+            // the auth middleware); the supplied current password is wrong.
+            return res.status(403).json({ message: 'Current password is incorrect.' })
         }
 
         // Step 3 - Update the password (service role, by auth UUID).

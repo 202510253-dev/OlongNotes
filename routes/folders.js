@@ -153,6 +153,8 @@ router.get('/:id', auth, async (req, res) => {
     const notes = (items || [])
       .map((item) => ({ ...(item.notes || {}), added_at: item.created_at }))
       .filter((n) => n.id != null && !n.archived_at && n.status === 'published')
+      // Drop internal fields that were only selected to power the filter.
+      .map(({ archived_at, status, ...note }) => note)
 
     return res.status(200).json({
       folder: {
@@ -171,7 +173,8 @@ router.get('/:id', auth, async (req, res) => {
 // ---------- POST /api/folders/:id/items ----------
 //
 // Auth required. Adds a note to a folder (inserts a folder_items row).
-// Body: { note_id } (required, must exist).
+// Body: { note_id } (required, must be one of the folder owner's own
+// published, non-archived notes).
 //
 // Idempotent: if the note is already in the folder, returns 200 with the
 // existing item instead of duplicating. Ownership mirrors GET /:id.
@@ -206,12 +209,16 @@ router.post('/:id/items', auth, async (req, res) => {
       return res.status(403).json({ message: "You can only manage your own folders." })
     }
 
-    // Make sure the note actually exists (so we never insert a dangling
-    // folder_item reference).
+    // Collections hold the folder OWNER's own published uploads. Compare
+    // against folder.user_id (not the caller) so an admin managing another
+    // user's folder can only add that user's notes. Also guarantees the
+    // note exists, so we never insert a dangling folder_item reference.
     const { data: note, error: noteError } = await supabaseAdmin
       .from('notes')
       .select('id')
       .eq('id', noteId)
+      .eq('user_id', folder.user_id)
+      .eq('status', 'published')
       .is('archived_at', null)
       .maybeSingle()
     if (noteError) {
@@ -249,6 +256,20 @@ router.post('/:id/items', auth, async (req, res) => {
       .single()
 
     if (insertError) {
+      // 23505 = unique violation: another request linked this folder+note
+      // between the duplicate check above and this insert. Return the
+      // existing row as already-added instead of a 500.
+      if (insertError.code === '23505') {
+        const { data: raced } = await supabaseAdmin
+          .from('folder_items')
+          .select('id, folder_id, note_id')
+          .eq('folder_id', folderId)
+          .eq('note_id', noteId)
+          .maybeSingle()
+        if (raced) {
+          return res.status(200).json({ item: raced, already: true })
+        }
+      }
       console.error('[folders] POST /:id/items insert error:', insertError)
       return res.status(500).json({ message: 'Could not add note to collection.' })
     }
@@ -359,9 +380,9 @@ router.delete('/:id', auth, async (req, res) => {
       return res.status(403).json({ message: "You can only manage your own folders." })
     }
 
-    // Remove the folder's items first, then the folder itself. Either
-    // delete is best-effort against schema drift, but the folder remove
-    // is the one the caller cares about.
+    // Remove the folder's items first, then the folder itself. If the
+    // items delete fails, stop here and keep the folder — deleting it
+    // would orphan items that still point at it.
     const { error: itemsError } = await supabaseAdmin
       .from('folder_items')
       .delete()
@@ -369,6 +390,7 @@ router.delete('/:id', auth, async (req, res) => {
 
     if (itemsError) {
       console.error('[folders] DELETE items error:', itemsError)
+      return res.status(500).json({ message: 'Could not delete collection.' })
     }
 
     const { error: deleteError } = await supabaseAdmin
