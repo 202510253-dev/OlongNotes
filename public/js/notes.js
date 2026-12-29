@@ -3,10 +3,10 @@
 //
 // What this page shows:
 //   Every published note, 8 per page, with a Category filter
-//   (All / Highschool / SHS / College) and a Sort filter (Most viewed /
-//   Most likes / Most downloads). Both filters and the sort order are
-//   applied SERVER-SIDE across the whole result set, so pages stay
-//   correct.
+//   (All / Highschool / SHS / College) and a Sort filter (All / Most
+//   viewed / Most likes / Most downloads). "All" keeps the default
+//   newest-first order; the other sorts run SERVER-SIDE across the
+//   whole result set, so pages stay correct.
 //
 // Backend: GET /api/notes?limit=8&offset=N&sort=<sort>[&category=<cat>]
 //   returns { notes: [...], pagination: { total, limit, offset, has_more } }
@@ -43,9 +43,9 @@
 
   // ---------- Constants ----------
   const PAGE_SIZE = 8;
-  const SORT_VALUES = ['most-viewed', 'most-likes', 'most-downloads'];
+  const SORT_VALUES = ['all', 'most-viewed', 'most-likes', 'most-downloads'];
   const CATEGORY_VALUES = ['highschool', 'shs', 'college'];
-  const DEFAULT_SORT = 'most-viewed';
+  const DEFAULT_SORT = 'all';
 
   // ---------- State ----------
   // Single-page model: each fetch REPLACES state.notes (no append).
@@ -144,7 +144,7 @@
       const query = new URLSearchParams();
       query.set('limit', String(PAGE_SIZE));
       query.set('offset', String(offset));
-      query.set('sort', state.sort);
+      if (state.sort !== 'all') query.set('sort', state.sort);
       if (state.category !== 'all') query.set('category', state.category);
 
       const data = await api.get(`/notes?${query.toString()}`);
