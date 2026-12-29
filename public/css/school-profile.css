@@ -335,8 +335,10 @@
 
 .doc-card__stats {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
+  row-gap: 4px;
   margin-bottom: 14px;
 }
 
@@ -394,6 +396,96 @@
 .link-arrow--back svg { margin-right: 2px; }
 @media (max-width: 560px) {
   .notes-page__more .btn { width: 100%; }
+}
+
+/* ---------------------------------------------------------
+   ALL NOTES FILTER BAR (notes.html)
+   Category chips + sort chips above the notes grid. Lives here
+   because notes.html loads school-profile.css (not
+   browse-community.css). Chips use the shared theme variables so
+   they flip with [data-theme="dark"].
+--------------------------------------------------------- */
+.notes-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  background: var(--surface);
+  border: 1px solid var(--gray-200, #e4e7ed);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  padding: 12px 16px;
+  margin: 0 0 18px;
+}
+
+.notes-filter {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.notes-filter__label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--gray-600, #5b6472);
+}
+
+.notes-filter__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.notes-chip {
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--gray-600, #5b6472);
+  background: var(--gray-100, #f1f3f7);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 8px 14px;
+  min-height: 34px;
+  cursor: pointer;
+  transition: background-color .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.notes-chip:hover:not(.is-active):not([aria-pressed="true"]) {
+  background: var(--gray-200, #e4e7ed);
+  color: var(--text-heading);
+}
+
+.notes-chip:focus-visible {
+  outline: 2px solid var(--accent-blue, #2F6FED);
+  outline-offset: 2px;
+}
+
+.notes-chip.is-active,
+.notes-chip[aria-pressed="true"] {
+  background: var(--accent-blue, #2F6FED);
+  color: #fff;
+}
+
+@media (max-width: 640px) {
+  .notes-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding: 12px;
+  }
+
+  .notes-filter {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+
+  .notes-chip {
+    min-height: 36px;
+  }
 }
 
 /* ---------------------------------------------------------
@@ -462,6 +554,11 @@
 .notes-pagination__nav {
   font-size: 1.1rem;
   font-weight: 700;
+  padding: 0 8px;
+}
+
+.notes-pagination__nav svg {
+  display: block;
 }
 
 .notes-pagination__ellipsis {

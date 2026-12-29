@@ -425,6 +425,13 @@ async function hiddenAuthorIds(req) {
   return viewer ? ids.filter((id) => id !== viewer.id) : ids
 }
 
+// Category buckets — exact grade_level strings written by the upload form.
+const CATEGORY_GRADE_LEVELS = {
+  highschool: ['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10'],
+  shs: ['Grade 11', 'Grade 12'],
+  college: ['College'],
+}
+
 // GET /api/notes - public, no auth required
 //
 // Query params (all optional, combine freely):
@@ -434,12 +441,26 @@ async function hiddenAuthorIds(req) {
 //   subject_id    subject ID (used by catalog pages)
 //   grade_level   exact-grade filter
 //   file_type     exact-MIME filter
+//   category      school-level bucket: 'highschool' | 'shs' | 'college'.
+//                 Any other non-empty value returns 400. Omitted means no
+//                 bucket filter (null / other grade_level rows still show).
+//   sort          server-side order across the whole result set:
+//                 'most-viewed' | 'most-likes' | 'most-downloads'.
+//                 Omitted or unknown keeps the legacy newest-first order.
 router.get('/', async (req, res) => {
-  const { grade_level, file_type, school_id, subject_id } = req.query
+  const { grade_level, file_type, school_id, subject_id, category, sort } = req.query
 
   // Pagination — default 20 per page, max 100
   const pageLimit = Math.min(parseInt(req.query.limit) || 20, 100)
   const pageOffset = parseInt(req.query.offset) || 0
+
+  // Validate category before touching the database.
+  const categoryKey = typeof category === 'string' ? category.trim() : ''
+  if (categoryKey && !Object.prototype.hasOwnProperty.call(CATEGORY_GRADE_LEVELS, categoryKey)) {
+    return res.status(400).json({
+      message: 'category must be one of: highschool, shs, college.'
+    })
+  }
 
   try {
     let query = supabase
@@ -465,8 +486,32 @@ router.get('/', async (req, res) => {
       `, { count: 'exact' })
       .eq('status', STATUS.PUBLISHED)
       .is('archived_at', null)
-      .order('created_at', { ascending: false })
-      .range(pageOffset, pageOffset + pageLimit - 1)
+
+    // Server-side sort. Always add deterministic tie-breakers (created_at,
+    // then id) so offset pagination cannot duplicate or skip rows on ties.
+    // No sort / unknown sort keeps the legacy newest-first order so other
+    // callers (school-profile.js, subject-notes.js) are unchanged.
+    const sortKey = typeof sort === 'string' ? sort.trim() : ''
+    if (sortKey === 'most-viewed') {
+      query = query
+        .order('view_count', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+    } else if (sortKey === 'most-likes') {
+      query = query
+        .order('likes_count', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+    } else if (sortKey === 'most-downloads') {
+      query = query
+        .order('download_count', { ascending: false, nullsFirst: false })
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+    } else {
+      query = query
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+    }
 
     // ID-based filters. (Legacy ?school=/?subject= NAME params were
     // removed — the modern callers send school_id/subject_id, and
@@ -480,12 +525,19 @@ router.get('/', async (req, res) => {
 
     if (file_type) query = query.eq('file_type', file_type)
 
+    // Category bucket: only the exact grade_level strings for the bucket.
+    // NULL / other grade_level rows appear only when no category is set.
+    if (categoryKey) query = query.in('grade_level', CATEGORY_GRADE_LEVELS[categoryKey])
+
     // Private profiles: keep their notes out of the public feed. The
     // owner and admins still get them (see hiddenAuthorIds).
     const hiddenIds = await hiddenAuthorIds(req)
     if (hiddenIds.length > 0) {
       query = query.not('user_id', 'in', `(${hiddenIds.join(',')})`)
     }
+
+    // Apply the range once, after all ordering and filters.
+    query = query.range(pageOffset, pageOffset + pageLimit - 1)
 
     const { data: notes, error, count } = await query
 

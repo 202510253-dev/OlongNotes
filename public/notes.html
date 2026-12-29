@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>All Notes - OlongNotes</title>
-  <meta name="description" content="Browse all notes shared by students across Olongapo City. Sorted by most-liked and most-downloaded first." />
+  <meta name="description" content="Browse all notes shared by students across Olongapo City. Filter by high school, senior high, or college, and sort by views, likes, and downloads." />
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700;800&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -131,21 +131,41 @@
              bleed-through overlap. Keeping it as a sibling of
              section__head (not a descendant) preserves the homepage
              visual contract. -->
-        <p class="featured-notes__subtitle">Every published note, sorted by the most-liked and most-downloaded first.</p>
+        <p class="featured-notes__subtitle">Every published note — filter by school level or sort by views, likes, and downloads.</p>
+
+        <div class="notes-toolbar" id="notesToolbar">
+          <div class="notes-filter" role="group" aria-label="Filter notes by category">
+            <span class="notes-filter__label">Category</span>
+            <div class="notes-filter__chips">
+              <button type="button" class="notes-chip is-active" data-category="all" aria-pressed="true">All</button>
+              <button type="button" class="notes-chip" data-category="highschool" aria-pressed="false">Highschool</button>
+              <button type="button" class="notes-chip" data-category="shs" aria-pressed="false">SHS</button>
+              <button type="button" class="notes-chip" data-category="college" aria-pressed="false">College</button>
+            </div>
+          </div>
+          <div class="notes-filter" role="group" aria-label="Sort notes">
+            <span class="notes-filter__label">Sort by</span>
+            <div class="notes-filter__chips">
+              <button type="button" class="notes-chip is-active" data-sort="most-viewed" aria-pressed="true">Most viewed</button>
+              <button type="button" class="notes-chip" data-sort="most-likes" aria-pressed="false">Most likes</button>
+              <button type="button" class="notes-chip" data-sort="most-downloads" aria-pressed="false">Most downloads</button>
+            </div>
+          </div>
+        </div>
 
         <!-- Reuses the existing .doc-grid / .doc-card pattern from
              school-profile.css so the cards match the rest of the site
              exactly (auto-fill grid, 4 cols on desktop, 2 cols on
-             phones). Pagination is handled by a "Load more" button that
-             appends the next page of 20 notes — backend already returns
-             has_more + total, so the button hides when the list is
-             exhausted. -->
+             phones). The server returns one page of 8 notes per request
+             in the chosen sort order; the numbered pagination below
+             (first / prev / pages / next / last) requests the next page,
+             and sort, category, and page are kept in the URL query. -->
         <div class="doc-grid motion-enter-stagger" id="docGrid"></div>
         <p class="doc-empty" id="docEmpty" hidden>No notes yet.</p>
 
         <div class="notes-page__more">
           <nav class="notes-pagination" id="notesPagination" aria-label="Notes pages" hidden></nav>
-          <p class="notes-page__count" id="notesCount"></p>
+          <p class="notes-page__count" id="notesCount" aria-live="polite"></p>
         </div>
       </div>
     </section>
