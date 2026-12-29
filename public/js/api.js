@@ -75,9 +75,10 @@
 
   // ---------- Expired session handling ----------
   // Auth endpoints that answer 401 for reasons other than a dead session
-  // (wrong password, no cookie yet, bad current password). A 401 from
-  // these must NOT clear the page login state.
-  const AUTH_401_EXEMPT = /^\/auth\/(refresh|session|login|register|logout|signout-all|change-password)(\/|$|\?)/;
+  // (no cookie yet, bad login, logout). A 401 from these must NOT clear the
+  // page login state. change-password is not exempt: a wrong current
+  // password returns 403, so a 401 there means an expired access token.
+  const AUTH_401_EXEMPT = /^\/auth\/(refresh|session|login|register|logout|signout-all)(\/|$|\?)/;
 
   // Clears the page login state after the server rejects the session.
   // Drops the marker, cached user, leftover SDK keys, then repaints the

@@ -588,6 +588,9 @@
     if (tabName === 'settings' || tabName === 'bookmarks') {
       if (!isOwner()) tabName = 'overview';
     }
+    if (currentProfile && currentProfile.is_private === true && !isOwner() && tabName !== 'overview') {
+      tabName = 'overview';
+    }
 
     const tabs = document.querySelectorAll('.profile-tab');
     const panels = document.querySelectorAll('.profile-panel');
@@ -808,7 +811,8 @@
     if (els.overviewEmailRow && els.overviewEmail) {
       const email = user.email && String(user.email).trim();
       if (email) {
-        els.overviewEmail.textContent = email;
+        const hiddenFromVisitors = isOwner() && user.settings && user.settings.show_email === false;
+        els.overviewEmail.textContent = hiddenFromVisitors ? email + ' (hidden from visitors)' : email;
         els.overviewEmailRow.hidden = false;
       } else if (isOwner()) {
         els.overviewEmail.textContent = 'Hidden from visitors';
@@ -1094,6 +1098,14 @@
         `/users/${encodeURIComponent(currentTargetId)}/notes?limit=${NOTES_PAGE_LIMIT}&offset=${offset}`,
         { auth: true }
       );
+      if (data && data.hidden_by_privacy) {
+        allNotes = [];
+        notesTotal = 0;
+        if (els.notesList) els.notesList.innerHTML = '';
+        renderNotesSidebar([]);
+        if (els.notesLoadMore) els.notesLoadMore.hidden = true;
+        return;
+      }
       const page = (data && data.notes) || [];
       const pagination = (data && data.pagination) || {};
       allNotes = append ? allNotes.concat(page) : page;
@@ -1389,12 +1401,17 @@
     }
   }
 
+  const activityLoadingMore = { answers: false, questions: false };
+
   async function loadMoreActivity(kind) {
     if (!currentTargetId || !api) return;
     const isAnswers = kind === 'answers';
+    const loadKey = isAnswers ? 'answers' : 'questions';
+    if (activityLoadingMore[loadKey]) return;
     const offset = isAnswers ? activityAnswers.length : activityQuestions.length;
     const total = isAnswers ? activityAnswerTotal : activityQuestionTotal;
     if (offset >= total) return;
+    activityLoadingMore[loadKey] = true;
     try {
       const data = isAnswers
         ? await api.get(`/users/${encodeURIComponent(currentTargetId)}/answers?limit=50&offset=${offset}`, { auth: true })
@@ -1419,6 +1436,8 @@
         message: (err && err.message) || 'Could not load more activity.',
         icon: 'warning',
       });
+    } finally {
+      activityLoadingMore[loadKey] = false;
     }
   }
 
@@ -1730,8 +1749,16 @@
     try {
       await api.post('/notes/' + encodeURIComponent(note.id) + '/bookmark', {}, { auth: true });
       allBookmarks = allBookmarks.filter((b) => String(b.id) !== String(note.id));
+      if (currentStats) {
+        currentStats.bookmarks = Math.max(0, (Number(currentStats.bookmarks) || 0) - 1);
+      }
+      renderHero(currentProfile, currentStats || {});
+      bookmarkActivity = bookmarkActivity.filter((a) =>
+        String(a.note_id) !== String(note.id) && String(a.id) !== String(note.id)
+      );
       renderBookmarks();
       renderBookmarkSidebar();
+      renderBookmarkActivity();
     } catch (err) {
       console.error('[profile] unbookmark failed:', err);
       await messageDialog({
@@ -2549,6 +2576,12 @@
         currentProfile.settings = { ...currentProfile.settings, [key]: userSettings[key] };
       }
       showPanelMessage(messageEl, 'Saved.', 'success');
+      try {
+        await loadProfile(currentTargetId);
+        if (loadedTabs.has('activity')) await loadActivity();
+      } catch (refreshErr) {
+        console.warn('[profile] refresh after settings save failed:', refreshErr);
+      }
     } catch (err) {
       input.checked = previousChecked;
       if (err && err.status === 401) {
@@ -2602,7 +2635,8 @@
     const confirm = els.securityConfirmPw ? els.securityConfirmPw.value : '';
 
     if (!current) return showPanelMessage(els.securityMessage, 'Enter your current password.', 'error');
-    if (next.length < 8) return showPanelMessage(els.securityMessage, 'New password must be at least 8 characters.', 'error');
+    const passwordError = validateNewPassword(next);
+    if (passwordError) return showPanelMessage(els.securityMessage, passwordError, 'error');
     if (next !== confirm) return showPanelMessage(els.securityMessage, 'New passwords do not match.', 'error');
 
     els.securityUpdatePwBtn.disabled = true;
@@ -2617,12 +2651,23 @@
       if (els.securityConfirmPw) els.securityConfirmPw.value = '';
       showPanelMessage(els.securityMessage, (res && res.message) || 'Password updated successfully.', 'success');
     } catch (err) {
-      if (err && err.status === 401 && ON.clearToken) ON.clearToken();
       showPanelMessage(els.securityMessage, (err && err.message) || 'Could not update your password.', 'error');
     } finally {
       els.securityUpdatePwBtn.disabled = false;
       els.securityUpdatePwBtn.textContent = 'Update Password';
     }
+  }
+
+  // Same rules and wording as validateStrongPassword on the server.
+  function validateNewPassword(value) {
+    const pw = typeof value === 'string' ? value : '';
+    if (pw.length < 8) return 'Password must be at least 8 characters.';
+    if (pw.length > 128) return 'Password must be at most 128 characters.';
+    if (!/[A-Z]/.test(pw)) return 'Password must contain at least one uppercase letter.';
+    if (!/[a-z]/.test(pw)) return 'Password must contain at least one lowercase letter.';
+    if (!/\d/.test(pw)) return 'Password must contain at least one number.';
+    if (!/[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?`~]/.test(pw)) return 'Password must contain at least one special character (!@#$%^&* etc.).';
+    return null;
   }
 
   async function signOutAllSessions() {
@@ -2902,7 +2947,10 @@
           try { localStorage.setItem('olongnotes_user', JSON.stringify(authUser)); } catch (_) {}
         }
       } catch (err) {
-        if (err && err.status === 401) currentUserId = null;
+        if (err && err.status === 401) {
+          currentUserId = null;
+          try { localStorage.removeItem('olongnotes_user'); } catch (_) {}
+        }
       }
     }
 
