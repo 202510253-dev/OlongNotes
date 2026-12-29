@@ -980,6 +980,40 @@ body.side-drawer-open #siteMain {
   transform: translateY(0) scale(1);
   opacity: 1;
 }
+.upload-form-error {
+  color: #c53030;
+  background: #fed7d7;
+  border: 1.5px solid #feb2b2;
+  padding: 8px 12px;
+  border-radius: 4px;
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+[data-theme="dark"] .upload-form-error {
+  color: #FECACA;
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.4);
+}
+.upload-success__box {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  background: #ECFDF5;
+  border: 1.5px solid #A7F3D0;
+  color: #065F46;
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  margin-bottom: 14px;
+  text-align: left;
+}
+[data-theme="dark"] .upload-success__box {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+  color: #A7F3D0;
+}
 
 body.upload-modal-open {
   overflow: hidden;
@@ -2906,10 +2940,11 @@ body.upload-modal-open .footer {
   .upload-modal .contrib-card {
     max-width: 100%;
     width: 100%;
-    /* Slide up from the bottom edge of the viewport. 92vh keeps a small
-       peek of dim backdrop above so users see they're in a modal sheet
-       (and have somewhere to tap to dismiss). */
-    max-height: 92vh;
+    /* Slide up from the bottom edge of the viewport. Keep a small peek of
+       dim backdrop above so users see they're in a modal sheet (and have
+       somewhere to tap to dismiss), but leave enough room that the error
+       alert does not push the submit button off the bottom of the sheet. */
+    max-height: calc(100vh - 16px);
     border-radius: 22px 22px 0 0;
     padding: 0;
     /* Sheet itself becomes a flex column so the form body scrolls
@@ -2979,6 +3014,15 @@ body.upload-modal-open .footer {
     min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    padding: 16px 18px 20px;
+  }
+  /* Success panel: same side and bottom padding as the form so the green
+     box and the Done button line up with the form fields instead of
+     running edge to edge, with room below Done. */
+  .upload-success {
+    flex-shrink: 0;
+    min-height: 0;
+    overflow-y: auto;
     padding: 16px 18px 20px;
   }
   .contrib-form__grid {

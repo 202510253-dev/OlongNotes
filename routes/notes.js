@@ -15,6 +15,8 @@ const STATUS = {
   REJECTED: 'rejected'
 }
 
+const VALID_GRADE_LEVELS = ['Grade 7', 'Grade 8', 'Grade 9', 'Grade 10', 'Grade 11', 'Grade 12', 'College']
+
 // Child tables that reference notes via note_id and must be cleared before
 // deleting a notes row (or the FK blocks the delete). Keep this list in sync
 // with the copy in routes/admin.js. Polymorphic reports and activity_log are
@@ -200,11 +202,13 @@ const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 }, // Strictly 10MB hard limit
     fileFilter: (req, file, cb) => {
-        // Resolve the true type from the extension first, falling back to
-        // the browser-provided mimetype when the extension is unknown.
-        const ext = file.originalname.split('.').pop().toLowerCase()
-        const mime = EXTENSION_MIME[ext] || file.mimetype
-        if (ALLOWED_MIMES.includes(mime)) {
+        // Trust the file extension only. The browser-provided mimetype can
+        // lie (e.g. a.exe sent with application/pdf), so an unknown or
+        // missing extension is always rejected.
+        const name = String(file.originalname || '')
+        const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : ''
+        const mime = Object.prototype.hasOwnProperty.call(EXTENSION_MIME, ext) ? EXTENSION_MIME[ext] : null
+        if (mime && ALLOWED_MIMES.includes(mime)) {
             // Normalize the stored mimetype to our canonical value so the
             // DB row (and the document viewer) always sees a known type.
             file.mimetype = mime
@@ -215,31 +219,35 @@ const upload = multer({
     }
 })
 
+const requireContributor = (req, res, next) => {
+  if (!['limited', 'verified', 'admin'].includes(req.user.role)) {
+    return res.status(403).json({ message: 'Only contributors can upload notes.' })
+  }
+  next()
+}
+
 // POST /api/notes - verified or limited only
 // Supports single-file uploads (PDF/Word/PPT/image) AND multi-image
 // uploads. Each uploaded file becomes its own note row; all files sent
 // in one request share a single `group_id` so a gallery can be grouped.
-router.post('/', auth, (req, res, next) => {
-  // Max 10 files per request (images usually). Same 10MB/file limit.
-  upload.array('file', 10)(req, res, (err) => {
-    if (err) return next(err) // passes to global error handler in server.js
-    next()
-  })
+router.post('/', auth, requireContributor, (req, res, next) => {
+  upload.array('file', 10)(req, res, (err) => { if (err) return next(err); next() })
 }, async (req, res) => {
-
-  if (!['limited', 'verified', 'admin'].includes(req.user.role)) {
-    return res.status(403).json({ message: 'Only contributors can upload notes.' })
-  }
 
   const files = req.files || []
   if (!files.length) {
     return res.status(400).json({ message: 'No file uploaded.' })
   }
 
-  const { title, subject_id, school_id, grade_level, annotation } = req.body
+  const title = String(req.body.title || '').trim()
+  const annotation = String(req.body.annotation || '').trim()
+  const { subject_id, school_id, grade_level } = req.body
 
-  if (!title || !grade_level) {
-    return res.status(400).json({ message: 'Title and grade level are required.' })
+  if (!title) {
+    return res.status(400).json({ message: 'Title is required.' })
+  }
+  if (!VALID_GRADE_LEVELS.includes(grade_level)) {
+    return res.status(400).json({ message: 'A valid grade level is required.' })
   }
 
   // subject_id is optional. For K-10 / SHS tiers it must map to a real
@@ -256,6 +264,29 @@ router.post('/', auth, (req, res, next) => {
     parsedSubjectId = parseInt(subject_id, 10)
     if (Number.isNaN(parsedSubjectId) || parsedSubjectId <= 0) {
       return res.status(400).json({ message: 'Invalid subject_id. It must be a positive integer or omitted for College tier.' })
+    }
+  }
+
+  let parsedSchoolId = null
+  if (school_id !== undefined && school_id !== null && school_id !== '') {
+    parsedSchoolId = Number(school_id)
+    if (!Number.isInteger(parsedSchoolId) || parsedSchoolId <= 0) {
+      return res.status(400).json({ message: 'Invalid school_id. It must be a positive integer or omitted.' })
+    }
+  }
+
+  if (parsedSubjectId) {
+    const { data: subjectRow, error: subjectError } = await supabaseAdmin
+      .from('subjects').select('id').eq('id', parsedSubjectId).maybeSingle()
+    if (!subjectError && !subjectRow) {
+      return res.status(400).json({ message: 'Selected subject was not found.' })
+    }
+  }
+  if (parsedSchoolId) {
+    const { data: schoolRow, error: schoolError } = await supabaseAdmin
+      .from('schools').select('id').eq('id', parsedSchoolId).maybeSingle()
+    if (!schoolError && !schoolRow) {
+      return res.status(400).json({ message: 'Selected school was not found.' })
     }
   }
 
@@ -310,7 +341,7 @@ router.post('/', auth, (req, res, next) => {
         .insert({
           title,
           subject_id: parsedSubjectId,
-          school_id: school_id ? parseInt(school_id) : null,
+          school_id: parsedSchoolId,
           grade_level,
           annotation: annotation || null,
           file_url: fileUrl,
@@ -341,10 +372,12 @@ router.post('/', auth, (req, res, next) => {
       writeActivity(req.user.id, 'note_uploaded', createdNotes[0].id, `Note ${createdNotes[0].id} uploaded by user ${req.user.id}`)
     }
 
+    const isPublished = createdNotes[0] && createdNotes[0].status === STATUS.PUBLISHED
+    const label = createdNotes.length > 1 ? `${createdNotes.length} notes` : 'Note'
     return res.status(201).json({
-      message: createdNotes.length > 1
-        ? `${createdNotes.length} notes uploaded successfully. They will appear after admin review.`
-        : 'Note uploaded successfully. It will appear after admin review.',
+      message: isPublished
+        ? `${label} uploaded successfully.`
+        : `${label} uploaded successfully. ${createdNotes.length > 1 ? 'They will appear' : 'It will appear'} after admin review.`,
       notes: createdNotes,
       note: createdNotes[0],
       group_id: groupId

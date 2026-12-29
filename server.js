@@ -118,13 +118,19 @@ app.use((err, req, res, next) => {
       return res.status(400).json({ message: 'File type not allowed. Accepted: JPG, PNG, WebP.' })
     }
   }
+  if (err.code === 'LIMIT_UNEXPECTED_FILE') {
+    if (req && req._profileUpload) {
+      return res.status(400).json({ message: 'Only one image can be uploaded at a time.' })
+    }
+    return res.status(400).json({ message: 'Too many files. You can upload up to 10 files at a time.' })
+  }
   // Multer file size error (notes uploader)
   if (err.code === 'LIMIT_FILE_SIZE') {
     return res.status(400).json({ message: 'File too large. Maximum size is 10MB.' })
   }
   // Multer file type error (thrown by fileFilter — notes uploader)
   if (err.message === 'File type not allowed') {
-    return res.status(400).json({ message: 'File type not allowed. Accepted: PDF, Word, Excel, JPG, PNG.' })
+    return res.status(400).json({ message: 'File type not allowed. Accepted: PDF, Word, Excel, PowerPoint, JPG, PNG.' })
   }
   // Everything else
   console.error('Unhandled error:', err)

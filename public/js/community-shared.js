@@ -284,6 +284,7 @@
     const categorySelect = options.categorySelect;
     const programSelect = options.programSelect;
     const majorSelect = options.majorSelect || null;
+    let departmentsSeq = 0; let programsSeq = 0; let majorsSeq = 0;
 
     const populateAll = (items, valueKey, labelKey, placeholder, target) => {
       populateSelect(target, items, valueKey, labelKey, placeholder);
@@ -291,11 +292,13 @@
 
     async function populateDepartments() {
       if (!categorySelect) return { ok: false };
+      const seq = ++departmentsSeq; programsSeq++; majorsSeq++;
       resetSelect(categorySelect, 'Loading departments…', true);
       resetSelect(programSelect, 'Select a program', true);
       if (majorSelect) resetSelect(majorSelect, 'Select a major (optional)', true);
       try {
         const data = await api.get('/program-categories');
+        if (seq !== departmentsSeq) return { ok: true, stale: true };
         const list = Array.isArray(data) ? data : (data && data.items ? data.items : []);
         populateAll(list, 'id', 'category_name', 'Select a department', categorySelect);
         if (!list.length && options.onError) {
@@ -303,6 +306,7 @@
         }
         return { ok: true, count: list.length };
       } catch (err) {
+        if (seq !== departmentsSeq) return { ok: false, stale: true };
         resetSelect(categorySelect, 'Unable to load departments');
         if (options.onError) options.onError('Could not load departments. Please try again.');
         console.error('[shared] Failed to load college departments', err);
@@ -311,6 +315,7 @@
     }
 
     async function loadProgramsForCategory(categoryId) {
+      const seq = ++programsSeq; majorsSeq++;
       if (majorSelect) resetSelect(majorSelect, 'Select a major (optional)', true);
       if (!categoryId) {
         resetSelect(programSelect, 'Select a program', true);
@@ -319,6 +324,7 @@
       resetSelect(programSelect, 'Loading programs…', true);
       try {
         const data = await api.get(`/programs?category_id=${encodeURIComponent(categoryId)}`);
+        if (seq !== programsSeq) return { ok: true, stale: true };
         const list = Array.isArray(data) ? data : [];
         populateAll(list, 'id', 'program_name', 'Select a program', programSelect);
         if (!list.length && options.onError) {
@@ -326,6 +332,7 @@
         }
         return { ok: true, count: list.length };
       } catch (err) {
+        if (seq !== programsSeq) return { ok: false, stale: true };
         resetSelect(programSelect, 'Unable to load programs', true);
         if (options.onError) options.onError('Could not load programs. Please try again.');
         console.error('[shared] Failed to load programs for category', categoryId, err);
@@ -334,14 +341,16 @@
     }
 
     async function loadMajorsForProgram(programId) {
+      const seq = ++majorsSeq;
       if (!majorSelect) return { ok: true, count: 0 };
       if (!programId) {
-        resetSelect(majorSelect, 'Select a subject', true);
+        resetSelect(majorSelect, 'Select a major (optional)', true);
         return { ok: true, count: 0 };
       }
       resetSelect(majorSelect, 'Loading…', true);
       try {
         const data = await api.get(`/programs?parent_program_id=${encodeURIComponent(programId)}`);
+        if (seq !== majorsSeq) return { ok: true, stale: true };
         const majors = Array.isArray(data) ? data : [];
         if (majors.length) {
           // Program has child majors (e.g. BSCE → Structural). Use them.
@@ -354,6 +363,7 @@
         // Programming 1, Database Management Systems, …). This is the
         // common case for most BS / AB programs in the seed data.
         const subjectsData = await api.get(`/subjects?program_id=${encodeURIComponent(programId)}`);
+        if (seq !== majorsSeq) return { ok: true, stale: true };
         const subjects = Array.isArray(subjectsData) ? subjectsData : [];
         if (subjects.length) {
           populateAll(subjects, 'id', 'subject_name', 'Select a subject', majorSelect);
@@ -362,6 +372,7 @@
         resetSelect(majorSelect, 'No majors or subjects available', true);
         return { ok: true, count: 0, kind: 'none' };
       } catch (err) {
+        if (seq !== majorsSeq) return { ok: false, stale: true };
         resetSelect(majorSelect, 'Unable to load options', true);
         if (options.onError) options.onError('Could not load majors or subjects. Please try again.');
         console.error('[shared] Failed to load majors for program', programId, err);

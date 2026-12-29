@@ -969,7 +969,10 @@ document.addEventListener('DOMContentLoaded', () => {
   const uploadCollegeProgramSelect = document.getElementById('uploadCollegeProgramSelect');
   const uploadCollegeMajorSelect = document.getElementById('uploadCollegeMajorSelect');
   const uploadSchoolSelect = document.getElementById('uploadSchoolSelect');
-  const DEFAULT_NOTE_FILE_TEXT = 'Upload PDF, Word, PowerPoint, or an image';
+  const DEFAULT_NOTE_FILE_TEXT = 'Upload PDF, Word, PowerPoint, or one or more images';
+  const uploadConfirmBtn = document.getElementById('uploadConfirmBtn');
+  const MAX_UPLOAD_FILES = 10;
+  const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
   // Custom-select enhancement is shared (community-shared.js): it works on
   // ANY native <select>, so we resolve it from the shared namespace here.
@@ -1026,21 +1029,26 @@ document.addEventListener('DOMContentLoaded', () => {
     return 'k10';
   };
 
+  const clearUploadError = () => {
+    uploadForm?.querySelector('.auth-form__error')?.remove();
+  };
+
   const showUploadError = (msg) => {
     if (!uploadForm) return;
     let el = uploadForm.querySelector('.auth-form__error');
     if (!el) {
       el = document.createElement('div');
-      el.className = 'auth-form__error';
+      el.className = 'auth-form__error upload-form-error';
       el.setAttribute('role', 'alert');
-      el.style.cssText = 'color:#c53030;background:#fed7d7;padding:8px 12px;border-radius:4px;margin:0 0 12px;font-size:13px;';
-      uploadForm.querySelector('h2')?.insertAdjacentElement('afterend', el);
+      uploadForm.prepend(el);
     }
     el.textContent = msg;
+    el.scrollIntoView({ block: 'nearest' });
   };
 
   const MORE_SUBJECTS_VALUE = '__more_subjects__';
   let uploadFullSubjectList = []; // senior_high only — cached for "More subjects" expansion
+  let subjectLoadSeq = 0;
 
   const subjectTrackStrand = (subject) => {
     const strand = subject.shs_strands;
@@ -1081,26 +1089,29 @@ document.addEventListener('DOMContentLoaded', () => {
   };
 
   const loadSubjectsForLevel = async (educationLevel) => {
+    const seq = ++subjectLoadSeq;
     try {
       const data = await window.OlongNotes.api.get(`/subjects?education_level=${encodeURIComponent(educationLevel)}`);
+      if (seq !== subjectLoadSeq) return;
       const subjects = Array.isArray(data) ? data : [];
 
       if (educationLevel === 'senior_high') {
         uploadFullSubjectList = subjects;
         const core = subjects.filter((s) => !s.shs_strands);
-        resetSelect(uploadSubjectSelect, 'Select a subject', core.length === 0);
+        const hasMore = subjects.length > core.length;
+        resetSelect(uploadSubjectSelect, 'Select a subject', core.length === 0 && !hasMore);
         core.forEach((s) => uploadSubjectSelect.appendChild(createUploadOption(s.id, s.subject_name)));
-        if (subjects.length > core.length) {
+        if (hasMore) {
           const moreOpt = createUploadOption(MORE_SUBJECTS_VALUE, 'More subjects...');
           moreOpt.dataset.action = 'more';
           uploadSubjectSelect.appendChild(moreOpt);
         }
-        uploadSubjectSelect.disabled = false;
       } else {
         uploadFullSubjectList = [];
         populateSelect(uploadSubjectSelect, subjects, 'id', 'subject_name', 'Select a subject');
       }
     } catch (err) {
+      if (seq !== subjectLoadSeq) return;
       resetSelect(uploadSubjectSelect, 'Unable to load subjects');
       showUploadError('Could not load subjects. Please try again.');
       console.error('[upload] Failed to load subjects for', educationLevel, err);
@@ -1163,7 +1174,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (uploadCollegeFields) uploadCollegeFields.style.display = 'none';
     resetSelect(uploadCollegeCategorySelect, 'Select a department', true);
     resetSelect(uploadCollegeProgramSelect, 'Select a program', true);
-    resetSelect(uploadCollegeMajorSelect, 'Select a subject', true);
+    resetSelect(uploadCollegeMajorSelect, 'Select a major (optional)', true);
     if (uploadSubjectField) uploadSubjectField.style.display = '';
     await loadSubjectsForLevel(mapGradeLevelToEducationLevel(gradeLevel));
   };
@@ -1175,21 +1186,61 @@ document.addEventListener('DOMContentLoaded', () => {
     if (uploadCollegeFields) uploadCollegeFields.style.display = 'none';
     resetSelect(uploadCollegeCategorySelect, 'Select a department', true);
     resetSelect(uploadCollegeProgramSelect, 'Select a program', true);
-    resetSelect(uploadCollegeMajorSelect, 'Select a subject', true);
+    resetSelect(uploadCollegeMajorSelect, 'Select a major (optional)', true);
     if (uploadSchoolSelect) {
       uploadSchoolSelect.value = '';
       uploadSchoolSelect.refreshCselect?.();
     }
   };
 
-  const openUploadModal = async () => {
+  let uploadSuccessPanel = null;
+
+  const hideUploadSuccess = () => {
+    if (uploadSuccessPanel) uploadSuccessPanel.hidden = true;
+    if (uploadForm) uploadForm.hidden = false;
+  };
+
+  const showUploadSuccess = (message) => {
+    if (!uploadForm) return;
+    uploadForm.hidden = true;
+    if (!uploadSuccessPanel) {
+      uploadSuccessPanel = document.createElement('div');
+      uploadSuccessPanel.id = 'uploadSuccess';
+      uploadSuccessPanel.className = 'upload-success';
+      uploadSuccessPanel.setAttribute('role', 'status');
+      uploadSuccessPanel.innerHTML =
+        '<div class="upload-success__box"></div>' +
+        '<button type="button" class="btn btn--primary btn--block" id="uploadSuccessDone">Done</button>';
+      uploadForm.insertAdjacentElement('afterend', uploadSuccessPanel);
+      uploadSuccessPanel.querySelector('#uploadSuccessDone').addEventListener('click', () => uploadModal.close());
+    }
+    uploadSuccessPanel.querySelector('.upload-success__box').textContent = message;
+    uploadSuccessPanel.hidden = false;
+  };
+
+  const resetUploadForm = () => {
+    uploadForm?.reset();
     if (uploadGradeLevel) {
       uploadGradeLevel.value = '';
       uploadGradeLevel.refreshCselect?.();
     }
     resetUploadFieldsToPlaceholder();
-    await loadSchoolsForUpload();
+    clearUploadError();
+    hideUploadSuccess();
+    if (noteFileDropText) noteFileDropText.textContent = DEFAULT_NOTE_FILE_TEXT;
+    noteFileDrop?.classList.remove('has-file');
+    if (noteFileDropCount) noteFileDropCount.hidden = true;
+    if (uploadConfirmBtn && uploadForm?.dataset.uploading !== '1') {
+      uploadConfirmBtn.disabled = false;
+      uploadConfirmBtn.textContent = 'Upload Notes';
+    }
+  };
+
+  const openUploadModal = () => {
+    resetUploadForm();
     uploadModal.open();
+    // Load the optional school list in the background; do not block opening.
+    loadSchoolsForUpload();
   };
 
   // Expose the existing upload-modal opener so other pages (e.g. the
@@ -1225,7 +1276,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     noteFileDrop.classList.add('has-file');
     if (noteFileDropCount) {
-      noteFileDropCount.textContent = `${count} file(s)`;
+      noteFileDropCount.textContent = count === 1 ? '1 file' : `${count} files`;
       noteFileDropCount.hidden = false;
     }
   });
@@ -1255,21 +1306,48 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // EDIT 5: real upload submit → POST /api/notes via api.upload().
   const handleUploadSubmit = async (e) => {
     e.preventDefault();
-
-    // Prevent double-submit while an upload is in-flight (stacking guard).
-    // This also covers the case where the button is clicked twice before
-    // the modal closes — only one request is ever sent.
     if (uploadForm.dataset.uploading === '1') return;
+
+    clearUploadError();
+
+    const fd = new FormData(uploadForm);
+    const title = String(fd.get('title') || '').trim();
+    const caption = String(fd.get('caption') || '').trim();
+    const gradeLevel = uploadGradeLevel?.value || '';
+    const fileList = Array.from(noteFileInput?.files || []);
+
+    // Cheap required-field checks first (form is novalidate).
+    if (!title) { showUploadError('Please enter a title.'); return; }
+    if (!caption) { showUploadError('Please enter a caption.'); return; }
+    if (!gradeLevel) { showUploadError('Please select a grade level.'); return; }
+
+    if (gradeLevel === 'College') {
+      if (!uploadCollegeCategorySelect?.value) { showUploadError('Please select a department.'); return; }
+      if (!uploadCollegeProgramSelect?.value) { showUploadError('Please select a program.'); return; }
+    } else if (!uploadSubjectSelect?.value) {
+      showUploadError('Please select a subject before uploading.');
+      return;
+    }
+
+    if (fileList.length === 0) { showUploadError('Please select a file to upload.'); return; }
+    if (fileList.length > MAX_UPLOAD_FILES) {
+      showUploadError(`You can upload up to ${MAX_UPLOAD_FILES} files at a time.`);
+      return;
+    }
+    const tooBig = fileList.find((f) => f.size > MAX_UPLOAD_BYTES);
+    if (tooBig) { showUploadError(`"${tooBig.name}" is larger than 10MB.`); return; }
+    const emptyFile = fileList.find((f) => f.size === 0);
+    if (emptyFile) { showUploadError(`"${emptyFile.name}" is empty.`); return; }
+
     uploadForm.dataset.uploading = '1';
+    if (uploadConfirmBtn) {
+      uploadConfirmBtn.disabled = true;
+      uploadConfirmBtn.textContent = 'Uploading…';
+    }
 
     try {
-      const fd = new FormData(uploadForm);
-      const gradeLevel = uploadGradeLevel?.value || '';
-
-      // Subject is optional for K-10/SHS.
       let subjectId = '';
       if (gradeLevel === 'College') {
         // The College cascade can populate the Major dropdown with either
@@ -1302,68 +1380,53 @@ document.addEventListener('DOMContentLoaded', () => {
         subjectId = uploadSubjectSelect?.value || '';
       }
 
-      // Subject is required for K-10/SHS.
-      if (!subjectId && gradeLevel !== 'College') {
-        showUploadError('Please select a subject before uploading.');
-        return;
-      }
-
       const remapped = new FormData();
-      remapped.append('title', fd.get('title') || '');
-      remapped.append('annotation', fd.get('caption') || '');
+      remapped.append('title', title);
+      remapped.append('annotation', caption);
       remapped.append('grade_level', gradeLevel);
       if (subjectId) remapped.append('subject_id', subjectId);
       remapped.append('school_id', uploadSchoolSelect?.value || '');
-
-      const fileList = noteFileInput?.files || [];
-      let appended = 0;
-      for (const file of fileList) {
-        if (file && file.size > 0) {
-          remapped.append('file', file);
-          appended++;
-        }
-      }
-      if (appended === 0) {
-        showUploadError('Please select a file to upload.');
-        return;
-      }
-      // tags intentionally dropped.
+      fileList.forEach((file) => remapped.append('file', file));
 
       const ON2 = window.OlongNotes || {};
-      const esc2 = ON2.escapeHtml || ((s) => String(s ?? ''));
-
       const data = await ON2.api.upload('/notes', remapped, { auth: true });
-      // The upload may create one note (single file) or several (grouped
-      // images). Navigate to the first created note's viewer.
       const created = data && data.note;
       const notes = data && (data.notes || []);
       const firstNote = created || (notes && notes[0]);
-      uploadModal.close();
-      uploadForm.reset();
-      resetUploadFieldsToPlaceholder();
-      noteFileDropText.textContent = DEFAULT_NOTE_FILE_TEXT;
-      noteFileDrop.classList.remove('has-file');
-      if (noteFileDropCount) noteFileDropCount.hidden = true;
-      if (firstNote && firstNote.id) {
-        // The backend already writes the note_uploaded activity row in
-        // routes/notes.js — no client-side duplicate write here.
+      const successMessage = (data && data.message) || 'Note uploaded successfully. It will appear after admin review.';
+
+      if (firstNote && firstNote.status === 'published' && firstNote.id) {
+        // Admin uploads are published immediately → the viewer can load them.
+        uploadModal.close();
+        resetUploadForm();
         window.location.href = `document-viewer.html?id=${encodeURIComponent(firstNote.id)}`;
+        return;
       }
+
+      // Non-admin uploads are pending, and GET /api/notes/:id only serves
+      // published notes — so confirm inside the modal instead of redirecting
+      // to a viewer that would show "This note doesn't exist".
+      resetUploadForm();
+      uploadModal.open();
+      showUploadSuccess(successMessage);
     } catch (err) {
       const ON2 = window.OlongNotes || {};
-      const esc2 = ON2.escapeHtml || ((s) => String(s ?? ''));
       if (err && err.status === 401) {
         if (ON2.clearToken) ON2.clearToken();
         if (ON2.applyRole) ON2.applyRole('viewer');
         uploadModal.close();
-        showUploadError('Your session expired. Please log in again to upload.');
-        document.getElementById('authModal')?.classList.add('is-open');
+        resetUploadForm();
+        if (document.getElementById('authCard')) openAuth('signin');
+        else window.location.href = 'index.html?auth=signin';
         return;
       }
-      showUploadError(esc2((err && err.message) || 'Upload failed.'));
+      showUploadError((err && err.message) || 'Upload failed.');
     } finally {
-      // Always release the lock so the user can retry on failure.
       delete uploadForm.dataset.uploading;
+      if (uploadConfirmBtn) {
+        uploadConfirmBtn.disabled = false;
+        uploadConfirmBtn.textContent = 'Upload Notes';
+      }
     }
   };
 
