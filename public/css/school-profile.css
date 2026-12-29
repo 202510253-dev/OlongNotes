@@ -378,6 +378,14 @@
    load-more control + a count line so the page can grow
    beyond the homepage teases' 5-card cap.
 --------------------------------------------------------- */
+.notes-page {
+  padding: 40px 0 72px;
+}
+@media (max-width: 560px) {
+  .notes-page {
+    padding: 28px 0 56px;
+  }
+}
 .notes-page__more {
   margin-top: 28px;
   display: flex;
