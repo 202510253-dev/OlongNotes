@@ -2142,7 +2142,7 @@
   .profile-hero__stats div { align-items: center; padding: 0 3px; text-align: center; }
   .profile-hero__stats div + div { border-left: 1px solid rgba(255, 255, 255, 0.16); }
   .profile-hero__stats strong { font-size: 1rem; }
-  .profile-hero__stats span { font-size: 0.6rem; line-height: 1.25; letter-spacing: 0.02em; }
+  .profile-hero__stats span { font-size: 0.55rem; line-height: 1.25; letter-spacing: 0; }
 
   /* About Me rows: stack label above value, left aligned, long email wraps. */
   .profile-details li { flex-direction: column; align-items: flex-start; gap: 2px; }
@@ -2410,6 +2410,8 @@ body.modal-open { overflow: hidden; padding-right: var(--modal-scrollbar, 0px); 
   .collection-create-form__actions { justify-content: flex-end; }
 }
 @media (max-width: 360px) {
+  .profile-hero__stats div { padding: 0 1px; }
+  .profile-hero__stats span { font-size: 0.5rem; }
   .settings-nav a { justify-content: center; padding: 9px 6px; gap: 0; }
   .settings-nav a svg { display: none; }
   .collection-modal__panel { width: calc(100vw - 16px); max-width: calc(100vw - 16px); }
