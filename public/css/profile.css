@@ -2315,11 +2315,6 @@
 /* Hidden note cards for search */
 .doc-card.is-hidden { display: none; }
 
-/* Upload modal field classes (moved from inline styles) */
-.contrib-form__full { grid-column: 1 / -1; }
-.contrib-form__college { grid-column: 1 / -1; display: none; }
-.auth-field__hint--inline { display: inline; margin-top: 0; }
-
 .collection-create-form__field { flex: 1; min-width: 0; }
 .collection-create-form__field input { width: 100%; }
 

@@ -78,6 +78,38 @@
      and re-renders the panel whenever they change, so no other
      code needs to know about this.
      ------------------------------------------------------------- */
+  let cselectPanelSeq = 0;
+
+  function stripFieldLabelNoise(text) {
+    return String(text || '')
+      .replace(/\*/g, ' ')
+      .replace(/\b(optional|required)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function labelTextWithoutControls(el) {
+    if (!el) return '';
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll('select, input, textarea, button').forEach((node) => node.remove());
+    return stripFieldLabelNoise(clone.textContent);
+  }
+
+  function resolveCustomSelectLabel(selectEl) {
+    const direct = stripFieldLabelNoise(selectEl.getAttribute('aria-label'));
+    if (direct) return direct;
+    if (selectEl.id) {
+      const explicit = document.querySelector('label[for="' + CSS.escape(selectEl.id) + '"]');
+      const explicitText = labelTextWithoutControls(explicit);
+      if (explicitText) return explicitText;
+    }
+    const field = selectEl.closest('.auth-field, .ask-field, .settings-field');
+    const fieldLabel = field && field.querySelector('.auth-field__label, .ask-field__label, .settings-field__label');
+    const fieldText = labelTextWithoutControls(fieldLabel);
+    if (fieldText) return fieldText;
+    return labelTextWithoutControls(selectEl.closest('label'));
+  }
+
   function initCustomSelect(selectEl) {
     if (!selectEl || selectEl.dataset.cselectInit) return;
     selectEl.dataset.cselectInit = '1';
@@ -85,17 +117,24 @@
     const wrapper = selectEl.parentElement;
     wrapper.classList.add('cselect');
     selectEl.classList.add('cselect__native');
+    selectEl.tabIndex = -1;
+    selectEl.setAttribute('aria-hidden', 'true');
+
+    cselectPanelSeq += 1;
+    const panelId = 'cselect-panel-' + cselectPanelSeq;
 
     const trigger = document.createElement('button');
     trigger.type = 'button';
     trigger.className = 'cselect__trigger';
     trigger.setAttribute('aria-haspopup', 'listbox');
     trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', panelId);
     trigger.innerHTML = `<span class="cselect__value"></span><svg class="cselect__chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
     wrapper.insertBefore(trigger, selectEl);
 
     const panel = document.createElement('div');
     panel.className = 'cselect__panel';
+    panel.id = panelId;
     panel.setAttribute('role', 'listbox');
     panel.hidden = true;
     document.body.appendChild(panel);
@@ -113,6 +152,8 @@
 
     const closePanel = () => {
       panel.hidden = true;
+      panel.style.top = '';
+      panel.style.bottom = '';
       trigger.setAttribute('aria-expanded', 'false');
       wrapper.classList.remove('is-open');
     };
@@ -120,10 +161,19 @@
     const openPanel = () => {
       if (selectEl.disabled) return;
       const rect = trigger.getBoundingClientRect();
-      panel.style.top = `${rect.bottom + 4}px`;
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
       panel.style.left = `${rect.left}px`;
       panel.style.width = `${rect.width}px`;
-      panel.style.maxHeight = `${Math.max(160, Math.min(340, window.innerHeight - rect.bottom - 16))}px`;
+      if (spaceBelow < 220 && spaceAbove > spaceBelow) {
+        panel.style.top = '';
+        panel.style.bottom = `${window.innerHeight - rect.top + 4}px`;
+        panel.style.maxHeight = `${Math.min(340, spaceAbove)}px`;
+      } else {
+        panel.style.bottom = '';
+        panel.style.top = `${rect.bottom + 4}px`;
+        panel.style.maxHeight = `${Math.min(340, Math.max(140, spaceBelow))}px`;
+      }
       panel.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
       wrapper.classList.add('is-open');
@@ -160,17 +210,30 @@
       if (t instanceof Element && panel.contains(t)) return;
       closePanel();
     }, { capture: true, passive: true });
+    // Capture phase so Escape closes only this dropdown and never reaches
+    // modal-level keydown handlers (which would close the whole modal).
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !panel.hidden) { closePanel(); trigger.focus(); }
-    });
+      if (e.key !== 'Escape' || panel.hidden) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closePanel();
+      trigger.focus();
+    }, true);
+
+    const selectLabel = resolveCustomSelectLabel(selectEl);
 
     const rebuild = () => {
       trigger.disabled = selectEl.disabled;
       wrapper.classList.toggle('is-disabled', selectEl.disabled);
 
       const selectedOpt = selectEl.options[selectEl.selectedIndex];
-      valueEl.textContent = selectedOpt ? selectedOpt.textContent : '';
+      const selectedText = selectedOpt ? selectedOpt.textContent : '';
+      valueEl.textContent = selectedText;
       valueEl.classList.toggle('cselect__value--placeholder', !selectEl.value);
+      trigger.setAttribute(
+        'aria-label',
+        selectEl.value ? `${selectLabel}: ${selectedText}` : (selectLabel || 'Select an option')
+      );
 
       searchInput.hidden = selectEl.options.length < 8 || selectEl.disabled;
       panel.innerHTML = '';

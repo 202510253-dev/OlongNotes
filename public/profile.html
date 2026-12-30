@@ -796,18 +796,18 @@
   </div>
 
   <!-- ===================== UPLOAD NOTES MODAL =====================
-       Reuses the exact same modal from index.html (same IDs, form logic
-       + validation are wired in js/script.js via
+       Reuses the exact same modal from index.html (same markup, IDs and
+       form logic wired in js/script.js via
        window.OlongNotes.openUploadModal). Placed as a direct child of
        <body> (outside <main id="siteMain">) to match index.html — this
-       keeps it out of the `body.upload-modal-open #siteMain` rule's
+       keeps it out of the body.upload-modal-open #siteMain rule's
        pointer-events:none / blur, so the modal's own fields stay
        clickable while the backdrop still closes it on outside click. -->
   <div class="upload-modal" id="uploadModal" aria-hidden="true">
     <div class="upload-modal__backdrop" id="uploadBackdrop"></div>
 
-    <div class="contrib-card" id="uploadCard" role="dialog" aria-modal="true" aria-labelledby="uploadCardTitle">
-      <button class="auth-card__close" id="uploadClose" type="button" aria-label="Close">
+    <div class="contrib-card upload-card" id="uploadCard" role="dialog" aria-modal="true" aria-labelledby="uploadCardTitle" tabindex="-1">
+      <button class="auth-card__close" id="uploadClose" type="button" aria-label="Close upload dialog">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M5 5l14 14M19 5L5 19"/></svg>
       </button>
 
@@ -824,18 +824,18 @@
       <form class="contrib-form" id="uploadForm" novalidate>
         <div class="contrib-form__grid">
           <label class="auth-field contrib-form__full">
-            <span class="auth-field__label">Title</span>
-            <input type="text" name="title" placeholder="e.g. General Mathematics Reviewer" required />
+            <span class="auth-field__label">Title <span class="auth-field__req" aria-hidden="true">*</span></span>
+            <input type="text" name="title" placeholder="e.g. General Mathematics Reviewer" autocomplete="off" required />
           </label>
 
           <label class="auth-field contrib-form__full">
-            <span class="auth-field__label">Caption</span>
+            <span class="auth-field__label">Caption <span class="auth-field__req" aria-hidden="true">*</span></span>
             <textarea name="caption" rows="2" placeholder="A short description of what these notes cover" required></textarea>
           </label>
 
-          <div class="auth-field contrib-form__full">
-            <span class="auth-field__label">Grade level</span>
-            <select id="uploadGradeLevel" name="grade_level" required>
+          <div class="auth-field" id="uploadGradeField">
+            <span class="auth-field__label">Grade level <span class="auth-field__req" aria-hidden="true">*</span></span>
+            <select id="uploadGradeLevel" name="grade_level" aria-label="Grade level" required>
               <option value="" disabled selected>Select grade level</option>
               <option>Grade 7</option>
               <option>Grade 8</option>
@@ -847,56 +847,65 @@
             </select>
           </div>
 
-          <div class="auth-field contrib-form__full" id="uploadSubjectField">
-            <span class="auth-field__label">Subject / Course</span>
-            <select id="uploadSubjectSelect" name="subject_id" disabled>
+          <div class="auth-field" id="uploadSubjectField">
+            <span class="auth-field__label">Subject / Course <span class="auth-field__req" aria-hidden="true">*</span></span>
+            <select id="uploadSubjectSelect" name="subject_id" aria-label="Subject or course" disabled>
               <option value="" disabled selected>Select grade level first</option>
             </select>
           </div>
 
           <div id="uploadCollegeFields" class="contrib-form__college">
-            <div class="auth-field">
-              <span class="auth-field__label">Department</span>
-              <select id="uploadCollegeCategorySelect">
+            <div class="auth-field" id="uploadCollegeDeptField">
+              <span class="auth-field__label">Department <span class="auth-field__req" aria-hidden="true">*</span></span>
+              <select id="uploadCollegeCategorySelect" aria-label="Department">
                 <option value="" disabled selected>Select a department</option>
               </select>
             </div>
-            <div class="auth-field">
-              <span class="auth-field__label">Program</span>
-              <select id="uploadCollegeProgramSelect" disabled>
+            <div class="auth-field" id="uploadCollegeProgramField">
+              <span class="auth-field__label">Program <span class="auth-field__req" aria-hidden="true">*</span></span>
+              <select id="uploadCollegeProgramSelect" aria-label="Program" disabled>
                 <option value="" disabled selected>Select a program</option>
               </select>
             </div>
-            <div class="auth-field contrib-form__full">
-              <span class="auth-field__label">Major</span>
-              <select id="uploadCollegeMajorSelect" disabled>
+            <div class="auth-field auth-field--full" id="uploadCollegeMajorField">
+              <span class="auth-field__label"><span id="uploadCollegeMajorLabel">Major</span> <span class="auth-field__optional">Optional</span></span>
+              <select id="uploadCollegeMajorSelect" aria-label="Major or subject" disabled>
                 <option value="" disabled selected>Select a major (optional)</option>
               </select>
             </div>
           </div>
 
-          <div class="auth-field contrib-form__full">
-            <span class="auth-field__label">School</span>
-            <select id="uploadSchoolSelect" name="school_id">
+          <div class="auth-field auth-field--full" id="uploadSchoolField">
+            <span class="auth-field__label">School <span class="auth-field__optional">Optional</span></span>
+            <select id="uploadSchoolSelect" name="school_id" aria-label="School">
               <option value="" selected>No specific school</option>
             </select>
-            <span class="auth-field__hint">Optional — leave as "No specific school" if not tied to one.</span>
           </div>
 
-          <label class="auth-field auth-field--file contrib-form__full" for="noteFileInput">
-            <span class="auth-field__label">Document file <span class="auth-field__hint auth-field__hint--inline">(you can select multiple images)</span></span>
-            <div class="file-drop" id="noteFileDrop">
+          <div class="auth-field auth-field--file auth-field--full" id="uploadFileField">
+            <span class="auth-field__label">Document file <span class="auth-field__req" aria-hidden="true">*</span></span>
+            <label class="file-drop" id="noteFileDrop" for="noteFileInput">
               <input type="file" id="noteFileInput" name="note_file" accept=".pdf,.doc,.docx,.ppt,.pptx,.jpg,.jpeg,.png" multiple />
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 19h16"/></svg>
-              <span class="file-drop__text" id="noteFileDropText">Upload PDF, Word, PowerPoint, or one or more images</span>
-            </div>
-            <span class="file-drop__count" id="noteFileDropCount" hidden></span>
-          </label>
+              <span class="file-drop__icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 19h16"/></svg>
+              </span>
+              <span class="file-drop__copy">
+                <span class="file-drop__text">Drop files here or click to browse</span>
+                <span class="file-drop__hint">PDF, Word, PowerPoint, JPG or PNG · up to 10 files, 10 MB each</span>
+              </span>
+            </label>
+            <ul class="file-list" id="noteFileList" aria-live="polite" hidden></ul>
+          </div>
         </div>
 
-        <p class="contrib-form__note">By uploading, you confirm these notes are your own work and okay to share publicly.</p>
+        <p class="contrib-form__note">By uploading, you confirm these notes are your own work and okay to share publicly. Contributor uploads are reviewed by an admin before they appear.</p>
 
-        <button type="submit" class="btn btn--goldenrod btn--block" id="uploadConfirmBtn">Upload Notes</button>
+        <div class="contrib-form__actions">
+          <button type="submit" class="btn btn--goldenrod btn--block upload-submit" id="uploadConfirmBtn">
+            <span class="upload-submit__spinner" aria-hidden="true"></span>
+            <span class="upload-submit__label">Upload Notes</span>
+          </button>
+        </div>
       </form>
     </div>
   </div>

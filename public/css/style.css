@@ -12,6 +12,7 @@
   --gray-100: #F1F3F7;
   --gray-200: #E4E7ED;
   --gray-400: #9AA3B2;
+  --gray-500: #77808F;
   --gray-600: #5B6472;
   --gray-800: #232A35;
   --accent-blue: #2F6FED;
@@ -56,6 +57,7 @@
   --gray-100: #1c2745;
   --gray-200: #2a375c;
   --gray-400: #8792ad;
+  --gray-500: #A3AEC6;
   --gray-600: #b7c0d6;
   --gray-800: #eef1f8;
   --navy-100: #1b2748;
@@ -189,6 +191,16 @@ ul { list-style: none; margin: 0; padding: 0; }
 }
 .btn--goldenrod:active { transform: translateY(-1px); }
 
+.btn:disabled { opacity: 0.72; cursor: not-allowed; }
+.btn:disabled:hover,
+.btn:disabled:active { transform: none; }
+.btn--goldenrod:disabled,
+.btn--goldenrod:disabled:hover {
+  background: var(--goldenrod);
+  color: var(--navy);
+  box-shadow: var(--shadow-sm);
+}
+
 #ctaContribBtn {
   background: var(--navy);
   color: var(--white);
@@ -307,6 +319,8 @@ body.side-drawer-open #siteMain {
 }
 .auth-card__close:hover { background: var(--navy-100); color: var(--text-heading); transform: rotate(90deg); }
 .auth-card__close:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+.auth-card__close:disabled { opacity: 0.4; cursor: not-allowed; }
+.auth-card__close:disabled:hover { transform: none; background: var(--gray-50); color: var(--gray-600); }
 
 /* ----- forms ----- */
 .auth-form-container {
@@ -536,26 +550,27 @@ body.side-drawer-open #siteMain {
   align-items: flex-start;
   gap: 12px;
   margin-bottom: 18px;
+  padding-right: 44px;
   text-align: left;
 }
 .contrib-card__icon {
   flex-shrink: 0;
-  width: 36px; height: 36px;
-  border-radius: 50%;
-  background: var(--goldenrod);
+  width: 40px; height: 40px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--goldenrod), var(--goldenrod-700));
   display: flex;
   align-items: center;
   justify-content: center;
   box-shadow: var(--shadow-sm);
 }
-.contrib-card__head h2 { font-size: 1.12rem; margin-bottom: 4px; }
-.contrib-card__head p { font-size: 0.82rem; color: var(--gray-600); line-height: 1.4; }
+.contrib-card__head h2 { font-size: 1.28rem; margin-bottom: 4px; }
+.contrib-card__head p { font-size: 0.85rem; color: var(--gray-600); line-height: 1.5; }
 
 .contrib-form { text-align: left; }
 .contrib-form__grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 14px 12px;
 }
 .contrib-form .auth-field {
   grid-column: span 1;
@@ -572,8 +587,13 @@ body.side-drawer-open #siteMain {
   min-width: 0;
 }
 .contrib-form .auth-field--file { grid-column: 1 / -1; }
+.contrib-form .contrib-form__full { grid-column: 1 / -1; }
+.contrib-form .auth-field--full { grid-column: 1 / -1; }
+.contrib-form__college { grid-column: 1 / -1; display: none; }
+.auth-field__hint--inline { display: inline; margin-top: 0; }
 
 #uploadCollegeFields {
+  grid-column: 1 / -1;
   display: none;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
@@ -585,6 +605,20 @@ body.side-drawer-open #siteMain {
   font-weight: 600;
   color: var(--gray-800);
   margin-bottom: 5px;
+}
+.auth-field__req { color: #DC2626; margin-left: 2px; }
+[data-theme="dark"] .auth-field__req { color: #F87171; }
+.auth-field__optional {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--gray-500);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  vertical-align: 1px;
 }
 
 .contrib-form select,
@@ -865,76 +899,162 @@ body.side-drawer-open #siteMain {
   transition: border-color 0.18s var(--ease), background 0.18s var(--ease);
 }
 .contrib-form textarea::placeholder { color: var(--gray-400); }
-.contrib-form textarea:focus { border-color: var(--accent-blue); background: var(--surface); }
+.contrib-form textarea:focus {
+  border-color: var(--accent-blue);
+  background: var(--surface);
+  box-shadow: 0 0 0 4px rgba(51, 102, 255, 0.08);
+}
+
+/* Unified control sizing for the upload form: inputs, textarea and
+   custom-select triggers share the same padding, text size and radius. */
+.contrib-form input[type="text"],
+.contrib-form textarea,
+.cselect__trigger {
+  padding: 11px 14px;
+  font-size: 0.9rem;
+  line-height: 1.35;
+  border-radius: 10px;
+}
+.contrib-form input[type="text"],
+.contrib-form textarea,
+.upload-modal .cselect__trigger {
+  min-height: 44px;
+}
 
 .file-drop {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 10px;
-  /* width: 100% + min-width: 0 ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the flex container needs both because
-     flex items default to min-width: auto, which lets long intrinsic
-     content (e.g. file-drop__text's nowrap text) override an explicit
-     width. Without min-width: 0, .file-drop can grow past its grid cell
-     and the .file-drop__text ellipsis never kicks in (it just clips
-     after the parent overflows). box-sizing: border-box so the 14px
-     padding on each side is counted inside the 100% width, not added
-     on top. */
+  gap: 12px;
   width: 100%;
   min-width: 0;
-  box-sizing: border-box;
+  padding: 16px;
   background: var(--gray-50);
   border: 1.5px dashed var(--gray-200);
-  border-radius: var(--radius-sm);
-  padding: 14px;
-  color: var(--gray-600);
-  transition: border-color 0.18s var(--ease), background 0.18s var(--ease);
+  border-radius: 12px;
+  cursor: pointer;
+  transition: border-color 0.18s var(--ease), background 0.18s var(--ease), box-shadow 0.18s var(--ease);
 }
 .file-drop:hover { border-color: var(--goldenrod); }
+.file-drop:focus-within,
+.file-drop.is-dragover {
+  border-color: var(--accent-blue);
+  box-shadow: 0 0 0 4px rgba(47, 111, 237, 0.12);
+}
+.file-drop.is-dragover { background: rgba(47, 111, 237, 0.08); }
+.file-drop.is-dragover .file-drop__icon { background: var(--accent-blue); color: #ffffff; }
 .file-drop.has-file {
   border-style: solid;
   border-color: var(--goldenrod);
-  background: #FFF9EC;
-  color: var(--text-heading);
+  background: #FFFBEB;
 }
 [data-theme="dark"] .file-drop.has-file {
   background: rgba(218, 165, 32, 0.12);
 }
 .file-drop input[type="file"] {
   position: absolute;
-  inset: 0;
+  width: 1px;
+  height: 1px;
   opacity: 0;
-  cursor: pointer;
-  width: 100%;
-  height: 100%;
-}
-.file-drop__text {
-  font-size: 0.85rem;
   overflow: hidden;
-  text-overflow: ellipsis;
+  clip: rect(0 0 0 0);
   white-space: nowrap;
-  /* As a flex child of .file-drop, needs min-width: 0 so its nowrap
-     text doesn't force .file-drop to grow past the grid cell. Paired
-     with .file-drop's min-width: 0, this lets the text element shrink
-     and the ellipsis actually show up. */
+}
+.file-drop__icon {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--navy-100);
+  color: var(--accent-blue);
+  transition: background 0.18s var(--ease), color 0.18s var(--ease);
+}
+.file-drop__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
   flex: 1;
   min-width: 0;
 }
-.file-drop__count {
-  display: inline-block;
-  margin-top: 8px;
-  font-size: 0.72rem;
+.file-drop__text {
+  font-size: 0.88rem;
   font-weight: 600;
-  color: var(--accent-blue);
-  background: var(--navy-100, rgba(61, 107, 240, 0.1));
-  padding: 4px 10px;
-  border-radius: 999px;
+  color: var(--text-heading);
+}
+.file-drop__hint {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--gray-500);
 }
 
+.file-list {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.file-list[hidden] { display: none; }
+.file-list__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--gray-200);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.file-list__ext {
+  flex-shrink: 0;
+  min-width: 42px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: var(--navy-100);
+  color: var(--accent-blue);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+}
+.file-list__name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.82rem;
+  font-weight: 500;
+  color: var(--text-heading);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-list__size {
+  flex-shrink: 0;
+  font-size: 0.74rem;
+  color: var(--gray-500);
+  white-space: nowrap;
+}
+.file-list__remove {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--gray-600);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.file-list__remove:hover { background: var(--gray-100); color: #DC2626; }
+.file-list__remove:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+
 .contrib-form__note {
-  font-size: 0.78rem;
-  color: var(--gray-400);
-  margin-top: 18px;
+  font-size: 0.76rem;
+  color: var(--gray-500);
+  margin: 16px 0 0;
   line-height: 1.5;
 }
 
@@ -971,7 +1091,8 @@ body.side-drawer-open #siteMain {
   backdrop-filter: blur(2px);
 }
 .upload-modal .contrib-card {
-  max-width: 460px;
+  max-width: 600px;
+  padding: 28px 30px 26px;
   transform: translateY(12px) scale(0.98);
   opacity: 0;
   transition: transform 0.35s var(--ease), opacity 0.35s var(--ease);
@@ -980,41 +1101,124 @@ body.side-drawer-open #siteMain {
   transform: translateY(0) scale(1);
   opacity: 1;
 }
+.upload-card { outline: none; }
+
 .upload-form-error {
-  color: #c53030;
-  background: #fed7d7;
-  border: 1.5px solid #feb2b2;
-  padding: 8px 12px;
-  border-radius: 4px;
-  margin: 0 0 12px;
-  font-size: 13px;
+  color: #B91C1C;
+  background: #FEF2F2;
+  border: 1px solid #FECACA;
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin: 0 0 14px;
+  font-size: 0.82rem;
   line-height: 1.45;
 }
 [data-theme="dark"] .upload-form-error {
-  color: #FECACA;
-  background: rgba(239, 68, 68, 0.18);
-  border-color: rgba(239, 68, 68, 0.4);
+  color: #FCA5A5;
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.4);
 }
+
+.auth-field__error {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.76rem;
+  line-height: 1.35;
+  color: #DC2626;
+}
+[data-theme="dark"] .auth-field__error { color: #FCA5A5; }
+.auth-field--invalid .cselect__trigger,
+.auth-field--invalid input[type="text"],
+.auth-field--invalid textarea,
+.auth-field--invalid .file-drop { border-color: #DC2626; }
+[data-theme="dark"] .auth-field--invalid .cselect__trigger,
+[data-theme="dark"] .auth-field--invalid input[type="text"],
+[data-theme="dark"] .auth-field--invalid textarea,
+[data-theme="dark"] .auth-field--invalid .file-drop { border-color: #F87171; }
+.auth-field--invalid .cselect__trigger:focus-visible,
+.auth-field--invalid .cselect__trigger:focus,
+.auth-field--invalid input[type="text"]:focus,
+.auth-field--invalid textarea:focus {
+  border-color: #DC2626;
+  box-shadow: 0 0 0 4px rgba(220, 38, 38, 0.12);
+}
+[data-theme="dark"] .auth-field--invalid .cselect__trigger:focus-visible,
+[data-theme="dark"] .auth-field--invalid .cselect__trigger:focus,
+[data-theme="dark"] .auth-field--invalid input[type="text"]:focus,
+[data-theme="dark"] .auth-field--invalid textarea:focus {
+  border-color: #F87171;
+}
+
+.contrib-form__actions { margin-top: 14px; }
+.upload-submit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+}
+.upload-submit__spinner {
+  display: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid rgba(11, 31, 77, 0.25);
+  border-top-color: var(--navy);
+  animation: upload-spin 0.7s linear infinite;
+}
+.upload-submit.is-uploading .upload-submit__spinner { display: inline-block; }
+@keyframes upload-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .upload-submit__spinner { animation: none; }
+}
+.contrib-form.is-uploading .contrib-form__grid {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+.upload-success[hidden] { display: none; }
 .upload-success__box {
   display: flex;
-  gap: 10px;
   align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid #A7F3D0;
+  border-radius: 12px;
   background: #ECFDF5;
-  border: 1.5px solid #A7F3D0;
-  color: #065F46;
-  border-radius: var(--radius-sm);
-  padding: 12px 14px;
-  font-size: 0.86rem;
-  line-height: 1.5;
-  margin-bottom: 14px;
   text-align: left;
 }
+.upload-success__icon {
+  flex-shrink: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #D1FAE5;
+  color: #059669;
+}
+.upload-success__text h3 { font-size: 1rem; margin: 0 0 2px; color: #065F46; }
+.upload-success__text p { font-size: 0.84rem; line-height: 1.5; color: #047857; }
+.upload-success__actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+.upload-success__actions .btn { flex: 1; margin-top: 0; }
 [data-theme="dark"] .upload-success__box {
   background: rgba(16, 185, 129, 0.12);
   border-color: rgba(16, 185, 129, 0.35);
-  color: #A7F3D0;
 }
+[data-theme="dark"] .upload-success__icon {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6EE7B7;
+}
+[data-theme="dark"] .upload-success__text h3,
+[data-theme="dark"] .upload-success__text p { color: #A7F3D0; }
 
+html:has(body.upload-modal-open) {
+  overflow: hidden;
+}
 body.upload-modal-open {
   overflow: hidden;
 }
@@ -2945,6 +3149,7 @@ body.upload-modal-open .footer {
        somewhere to tap to dismiss), but leave enough room that the error
        alert does not push the submit button off the bottom of the sheet. */
     max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
     border-radius: 22px 22px 0 0;
     padding: 0;
     /* Sheet itself becomes a flex column so the form body scrolls
@@ -3014,7 +3219,16 @@ body.upload-modal-open .footer {
     min-height: 0;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
-    padding: 16px 18px 20px;
+    padding: 16px 18px 0;
+  }
+  .contrib-form__actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: 8px -18px 0;
+    padding: 12px 18px calc(14px + env(safe-area-inset-bottom, 0px));
+    background: var(--surface);
+    border-top: 1px solid var(--gray-200);
   }
   /* Success panel: same side and bottom padding as the form so the green
      box and the Done button line up with the form fields instead of
@@ -3023,7 +3237,7 @@ body.upload-modal-open .footer {
     flex-shrink: 0;
     min-height: 0;
     overflow-y: auto;
-    padding: 16px 18px 20px;
+    padding: 16px 18px calc(20px + env(safe-area-inset-bottom, 0px));
   }
   .contrib-form__grid {
     grid-template-columns: 1fr;
@@ -3054,16 +3268,23 @@ body.upload-modal-open .footer {
     min-height: 72px;
     resize: none;
   }
+  .upload-modal .cselect__trigger {
+    font-size: 16px;
+    padding: 12px 14px;
+    border-radius: 12px;
+  }
 
   /* File drop: full-width pill-shaped drop zone */
   .file-drop {
-    padding: 18px 14px;
+    padding: 14px;
     border-radius: 12px;
   }
   .file-drop__text {
     font-size: 0.82rem;
     line-height: 1.4;
+    white-space: normal;
   }
+  .file-list__item { gap: 8px; }
 
   #uploadCollegeFields {
     grid-template-columns: 1fr;
@@ -3074,21 +3295,25 @@ body.upload-modal-open .footer {
   .contrib-form__note {
     font-size: 0.72rem;
     line-height: 1.4;
-    margin-top: 12px;
-    margin-bottom: 0;
+    margin: 0 0 10px;
   }
 
   /* Submit button: full-width, modern 14px-radius pill, generous
      16px vertical padding so it's an easy thumb target. Safe-area-
      inset for iOS home bar. */
-  .btn--block {
-    padding: 16px 18px;
+  .upload-modal .btn--block {
+    padding: 15px 18px;
     font-size: 0.98rem;
     border-radius: 14px;
-    /* Sit below the safe area so the iOS home bar never overlaps
-       the button. */
-    margin-bottom: env(safe-area-inset-bottom, 0px);
+    margin: 0;
   }
+}
+
+@media (max-width: 640px) {
+  .cselect__search { font-size: 16px; }
+}
+@media (max-width: 420px) {
+  .upload-success__actions { flex-direction: column-reverse; }
 }
 
 /* ===================== RICH-TEXT OUTPUT (js/rich-text.js) ===================== */
